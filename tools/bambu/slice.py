@@ -3,6 +3,7 @@
     python3 slice.py part.stl [part2.stl ...] out.gcode.3mf --supports off|tree|slim|plate [--brim auto|outer|none]
                      [--nozzle 0.4] [--quality "0.20mm Standard @BBL P2S"] [--filament "Generic PLA @BBL P2S"]
                      [--allow-warnings] [--place X,Y | --keep-position] [--allow-center] [--one-object]
+                     [--cold auto|on|off]
 
 --supports is required: the choice is made on purpose, never by default. If the slicer warns (e.g. "floating
 cantilever ... enable support generation") no file is written and the exit status is 2, unless
@@ -20,12 +21,19 @@ can be skipped. Give a plate of several parts as one STL per part, laid out wher
 together as one block (or stay put with --keep-position). An STL holding several separate pieces is
 refused (they could not be skipped one at a time) unless --one-object; a slice whose parts can't be
 skipped is refused.
+
+Cold room (--cold auto, the default): when the room by the printer is below cold_room_c (siteconf, 18 C; read
+from the idle bed, see ambient.py) the print warms the enclosure first (bed held at its first-layer temperature
+for SOAK_MIN minutes before the start sequence goes on) and cools less: PETG part fan capped at 40%, off for the
+first 5 layers, bed +8 C (up to 80); PLA keeps its part fan but loses the auxiliary (chamber) fan and the
+part fan stays off for the first 2 layers. --cold on/off forces it.
 """
 import argparse, json, os, shutil, subprocess, sys, tempfile
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ambient  # noqa: E402
 import placement  # noqa: E402
 import parts  # noqa: E402  (print_station/, on the path via placement)
 import siteconf  # noqa: E402
@@ -50,6 +58,8 @@ def main():
     ap.add_argument("--allow-center", action="store_true", help="allow a footprint on the worn plate center")
     ap.add_argument("--one-object", action="store_true",
                     help="allow an STL of several separate pieces (sliced as one part that can't be skipped)")
+    ap.add_argument("--cold", default="auto", choices=("auto", "on", "off"),
+                    help="cold-room mode: enclosure soak and less cooling (auto: room below cold_room_c)")
     a = ap.parse_args()
     if len(a.files) < 2:
         ap.error("give at least one STL and the output file")
@@ -82,10 +92,22 @@ def main():
         proc.update(brim_type="outer_only", brim_width="5")
     elif a.brim == "none":
         proc.update(brim_type="no_brim")
+    with open(os.path.join(prof, filament + ".json")) as f:
+        fil = json.load(f)
+    with open(os.path.join(prof, machine + ".json")) as f:
+        mach = json.load(f)
+    cold, why = cold_mode(a.cold)
+    print(why)
+    if cold:
+        print(make_cold(fil, mach))
     radius = siteconf.get("centre_keepout_mm") or 0
     state = siteconf.path("state_dir")
     with tempfile.TemporaryDirectory() as tmp:
         pj, out = os.path.join(tmp, "process.json"), os.path.join(tmp, "out.gcode.3mf")
+        fj, mj = os.path.join(tmp, filament + ".json"), os.path.join(tmp, machine + ".json")
+        for path, data in ((fj, fil), (mj, mach)):
+            with open(path, "w") as f:
+                json.dump(data, f)
         models, arrange, next_spot = [os.path.abspath(f) for f in stls], "1", None
         if a.keep_position:
             arrange = "0"
@@ -114,8 +136,8 @@ def main():
         with open(pj, "w") as f:
             json.dump(proc, f)
         r = subprocess.run([siteconf.path("appimage"), "--slice", "0", "--arrange", arrange, "--orient", "0",
-                            "--load-settings", "%s;%s" % (os.path.join(prof, machine + ".json"), pj),
-                            "--load-filaments", os.path.join(prof, filament + ".json"),
+                            "--load-settings", "%s;%s" % (mj, pj),
+                            "--load-filaments", fj,
                             "--export-3mf", out] + models,
                            capture_output=True, text=True, timeout=600, cwd=tmp)
         warns, err = slicecheck.read_result(os.path.join(tmp, "result.json"))
@@ -148,6 +170,48 @@ def main():
             placement.save_start(state, next_spot)
         shutil.copyfile(out, a.out)
         print("wrote", a.out)
+
+
+SOAK_MIN = 10
+BED_LINE = "M140 S[bed_temperature_initial_layer_single] ; heat heatbed first\n"
+
+
+def cold_mode(choice, room=None):
+    """(on?, message) for --cold auto|on|off; room (C) is read from the printer when auto and not given."""
+    if choice != "auto":
+        return choice == "on", "cold-room mode %s (forced)" % choice
+    limit = siteconf.get("cold_room_c")
+    room = ambient.room_temp() if room is None else room
+    if room is None:
+        return False, "cold-room mode off: room temperature unknown (bed warm or printer unreachable); --cold on forces it"
+    return room < limit, "room %.0f C: cold-room mode %s" % (room, "on" if room < limit else "off")
+
+
+def make_cold(fil, mach):
+    """Change the flattened filament and machine settings in place for a cold room; returns a summary."""
+    kind = (fil.get("filament_type") or ["PLA"])[0].upper()
+    first = lambda k: int(float(fil[k][0]))
+    if kind.startswith("PETG"):
+        bed = min(first("textured_plate_temp_initial_layer") + 8, 80)
+        fil.update(fan_max_speed=[str(min(first("fan_max_speed"), 40))],
+                   fan_min_speed=[str(min(first("fan_min_speed"), 15))],
+                   close_fan_the_first_x_layers=[str(max(first("close_fan_the_first_x_layers"), 5))],
+                   textured_plate_temp=[str(max(first("textured_plate_temp"), bed))],
+                   textured_plate_temp_initial_layer=[str(bed)])
+        change = "PETG: part fan 15-40%%, off for 5 layers, bed %d C" % bed
+    else:
+        fil.update(additional_cooling_fan_speed=["0"],
+                   close_fan_the_first_x_layers=[str(max(first("close_fan_the_first_x_layers"), 2))])
+        change = "%s: auxiliary fan off, part fan off for 2 layers" % kind
+    gcode = mach.get("machine_start_gcode", "")
+    i = gcode.find(BED_LINE)
+    if i < 0:
+        sys.exit("cold-room mode: the start G-code changed; can't add the enclosure soak")
+    soak = ("M190 S[bed_temperature_initial_layer_single] ; cold room: wait for the bed\n"
+            + "M400 S60 ; cold room: enclosure soak\n" * SOAK_MIN)
+    i += len(BED_LINE)
+    mach["machine_start_gcode"] = gcode[:i] + soak + gcode[i:]
+    return "cold-room mode: %d min enclosure soak; %s" % (SOAK_MIN, change)
 
 
 if __name__ == "__main__":

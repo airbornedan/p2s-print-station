@@ -54,6 +54,7 @@ The plate's center wears first: after repeated prints there, parts can come loos
 - `gcodecheck.py part.gcode.3mf`: checks the start G-code has the AMS load, bed leveling and nozzle heat (an incomplete machine profile drops them). The station and `start.py --local` refuse a file that fails.
 - `estimate.py parts.toml`: sliced filament estimates and a print-requirements table for a project (format in the docstring). Stops on a slicer warning unless the job has `allow_warnings = true`.
 - `slice.py part.stl [part2.stl ...] out.gcode.3mf --supports off|tree|plate [--set key=value ...]`: slices with the station's profiles; `--supports` is required; `--set` overrides a process setting (e.g. `wall_loops=6`). Never `sparse_infill_density=0%`: the slicer then drops solid top and bottom layers too, leaving open ends; use 10% or more. Writes nothing on a slicer warning (e.g. "floating cantilever") unless `--allow-warnings`. Placement: see "Plate center"; `--keep-position` slices the STL where it is (plate mm).
+- Cold room (`slice.py --cold auto|on|off`, default auto): below `cold_room_c` (18 C), read from the idle bed (`ambient.py`; unknown while the bed is warm), the print holds the bed at temperature for a 10 min enclosure soak before starting and cools less (PETG: part fan 15-40%, off for 5 layers, bed +8 C; PLA: auxiliary fan off, part fan off for 2 layers).
 - `slicecheck.py part.gcode.3mf`: the slicer's warnings for an already-sliced file (re-slices its model).
 
 ## Printer quirks

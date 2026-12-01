@@ -25,6 +25,7 @@ DEFAULTS = {
     "camera_width": (1280, "PRINT_STATION_CAM_W"),
     "vibration_every": (12, None),
     "centre_keepout_mm": (30, None),
+    "cold_room_c": (18, None),          # slice.py cold-room mode below this room temperature (C)
     "ntfy_topic_file": ("~/.config/ntfy/topic", None),   # phone alerts (ntfy.sh topic); missing file = off
     "stall_minutes": (20, None),
     "delete_timelapse": (True, None),   # empty the USB stick's /timelapse at each new job
