@@ -75,6 +75,19 @@ class AlertsTest(unittest.TestCase):
         a.observe({'layer_num': 6}); clock.t += 21 * 60; a.tick()
         self.assertEqual(len(sent), 2)
 
+    def test_slow_layers_raise_the_limit(self):
+        a, sent, clock = make(); running(a)
+        for n in (6, 7):                     # two 30-min layers, no remaining-time report
+            clock.t += 30 * 60; a.observe({'layer_num': n})
+        clock.t += 50 * 60; a.tick(); self.assertEqual(sent, [])
+        clock.t += 11 * 60; a.tick(); self.assertEqual(len(sent), 1)
+
+    def test_remaining_time_sets_limit_from_the_start(self):
+        a, sent, clock = make(); running(a)
+        a.observe({'mc_remaining_time': 95 * 30})   # 95 layers left, 30 min each
+        clock.t += 59 * 60; a.tick(); self.assertEqual(sent, [])
+        clock.t += 2 * 60; a.tick(); self.assertEqual(len(sent), 1)
+
     def test_error_once(self):
         a, sent, _ = make(); running(a)
         a.observe({'print_error': 50348044}); a.observe({'print_error': 50348044})
