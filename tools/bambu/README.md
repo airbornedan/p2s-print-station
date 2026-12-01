@@ -36,7 +36,9 @@ The LAN access code is a credential; never commit it. Read from `$P2S_ACCESS_COD
 
 ## Plate center
 
-The plate's center wears first: after repeated prints there, parts can come loose. `slice.py` places each part in a quadrant beside the center, the next quadrant each time (`~/.local/state/print_station/slice_spot`), and refuses a slice whose footprint, brim included, touches the 30 mm circle (`centre_keepout_mm`) when the part could fit beside it. `--place X,Y` picks the spot (plate mm, origin front-left); `--allow-center` overrides. A multi-part STL is placed as one block: lay out plates of several parts yourself and use `--keep-position`. The print station's web page applies the same circle.
+The plate's center wears first: after repeated prints there, parts can come loose. `slice.py` places each part in a quadrant beside the center, the next quadrant each time (`~/.local/state/print_station/slice_spot`), and refuses a slice whose footprint, brim included, touches the 30 mm circle (`centre_keepout_mm`) when the part could fit beside it. `--place X,Y` picks the spot (plate mm, origin front-left); `--allow-center` overrides. Several STLs move together as one block, keeping their layout; `--keep-position` leaves them where they are. The print station's web page applies the same circle.
+
+**Multi-part plates must be skippable.** Give `slice.py` one STL per part: each becomes its own labelled object, so a part that fails mid-print can be skipped (printer panel or the station). `slice.py` refuses an STL holding several separate pieces (`--one-object` overrides) and a multi-part slice without one skippable object per part. The center check covers each part.
 
 ## Scripts
 
@@ -51,7 +53,7 @@ The plate's center wears first: after repeated prints there, parts can come loos
 - Purge-chute offset: +0.5 (X55.6; stock X55.1), checked good 29 November 2026. The calibration file labeled "+1.5" is really +2.5 (X57.6).
 - `gcodecheck.py part.gcode.3mf`: checks the start G-code has the AMS load, bed leveling and nozzle heat (an incomplete machine profile drops them). The station and `start.py --local` refuse a file that fails.
 - `estimate.py parts.toml`: sliced filament estimates and a print-requirements table for a project (format in the docstring). Stops on a slicer warning unless the job has `allow_warnings = true`.
-- `slice.py part.stl out.gcode.3mf --supports off|tree|plate [--set key=value ...]`: slices with the station's profiles; `--supports` is required; `--set` overrides a process setting (e.g. `wall_loops=6`). Never `sparse_infill_density=0%`: the slicer then drops solid top and bottom layers too, leaving open ends; use 10% or more. Writes nothing on a slicer warning (e.g. "floating cantilever") unless `--allow-warnings`. Placement: see "Plate center"; `--keep-position` slices the STL where it is (plate mm).
+- `slice.py part.stl [part2.stl ...] out.gcode.3mf --supports off|tree|plate [--set key=value ...]`: slices with the station's profiles; `--supports` is required; `--set` overrides a process setting (e.g. `wall_loops=6`). Never `sparse_infill_density=0%`: the slicer then drops solid top and bottom layers too, leaving open ends; use 10% or more. Writes nothing on a slicer warning (e.g. "floating cantilever") unless `--allow-warnings`. Placement: see "Plate center"; `--keep-position` slices the STL where it is (plate mm).
 - `slicecheck.py part.gcode.3mf`: the slicer's warnings for an already-sliced file (re-slices its model).
 
 ## Printer quirks

@@ -71,6 +71,62 @@ def _touches(b, radius):
     return dx * dx + dy * dy < radius * radius
 
 
+def pieces(tris):
+    """Separate pieces on the plate: footprints [x0, y0, x1, y1] of groups of disconnected shells.
+
+    Shells whose footprints overlap (a hollow's inner wall, raised letters) count as one piece."""
+    if not len(tris):
+        return []
+    _, vid = np.unique(np.round(tris.reshape(-1, 3), 4), axis=0, return_inverse=True)
+    vid = vid.reshape(-1, 3)
+    lab = np.arange(vid.max() + 1)
+    while True:   # label propagation with pointer jumping: each shell ends with one label
+        m = lab[vid].min(axis=1)
+        new = lab.copy()
+        np.minimum.at(new, vid.ravel(), np.repeat(m, 3))
+        new = new[new]
+        if np.array_equal(new, lab):
+            break
+        lab = new
+    tl = lab[vid[:, 0]]
+    boxes = []
+    for l in np.unique(tl):
+        xy = tris[tl == l][:, :, :2].reshape(-1, 2)
+        boxes.append([xy[:, 0].min(), xy[:, 1].min(), xy[:, 0].max(), xy[:, 1].max()])
+    merged = True
+    while merged:   # merge overlapping footprints
+        merged = False
+        for i in range(len(boxes)):
+            for j in range(i + 1, len(boxes)):
+                a, b = boxes[i], boxes[j]
+                if a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]:
+                    boxes[i] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+                    del boxes[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    return [[float(v) for v in b] for b in boxes]
+
+
+def shift(tris, dx, dy):
+    """Copy of tris moved by dx, dy with its base on z 0."""
+    out = tris.copy()
+    out[:, :, 0] += dx
+    out[:, :, 1] += dy
+    out[:, :, 2] -= tris[:, :, 2].min()
+    return out
+
+
+def sliced_objects(path):
+    """Footprints [x0, y0, x1, y1] of each object of a sliced .gcode.3mf (no brim); [] if unreadable."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            return [o["bbox"] for o in json.loads(z.read("Metadata/plate_1.json")).get("bbox_objects", [])]
+    except Exception:
+        return []
+
+
 def sliced_bbox(path):
     """Footprint [x0, y0, x1, y1] of a sliced .gcode.3mf, brim included; None if unreadable."""
     try:

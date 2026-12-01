@@ -1,8 +1,8 @@
-"""Slice an STL into a .gcode.3mf with the station's slicer and profiles; stop on a slicer warning.
+"""Slice one or more STLs into a .gcode.3mf with the station's slicer and profiles; stop on a slicer warning.
 
-    python3 slice.py part.stl out.gcode.3mf --supports off|tree|slim|plate [--brim auto|outer|none]
+    python3 slice.py part.stl [part2.stl ...] out.gcode.3mf --supports off|tree|slim|plate [--brim auto|outer|none]
                      [--nozzle 0.4] [--quality "0.20mm Standard @BBL P2S"] [--filament "Generic PLA @BBL P2S"]
-                     [--allow-warnings] [--place X,Y | --keep-position] [--allow-center]
+                     [--allow-warnings] [--place X,Y | --keep-position] [--allow-center] [--one-object]
 
 --supports is required: the choice is made on purpose, never by default. If the slicer warns (e.g. "floating
 cantilever ... enable support generation") no file is written and the exit status is 2, unless
@@ -14,11 +14,20 @@ mm X,Y (origin front-left); --keep-position slices the STL where it is. Only a p
 the center is left to the slicer's auto-arrange. A slice whose footprint (brim included) touches the
 center circle (centre_keepout_mm, 30 mm radius) when it could fit beside it is refused unless
 --allow-center.
+
+Skippable parts: each STL is one part, sliced as its own labelled object, so a part that fails mid-print
+can be skipped. Give a plate of several parts as one STL per part, laid out where they go; they move
+together as one block (or stay put with --keep-position). An STL holding several separate pieces is
+refused (they could not be skipped one at a time) unless --one-object; a slice whose parts can't be
+skipped is refused.
 """
 import argparse, json, os, shutil, subprocess, sys, tempfile
 
+import numpy as np
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import placement  # noqa: E402
+import parts  # noqa: E402  (print_station/, on the path via placement)
 import siteconf  # noqa: E402
 import slicecheck  # noqa: E402
 from estimate import flatten  # noqa: E402
@@ -26,8 +35,7 @@ from estimate import flatten  # noqa: E402
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("stl")
-    ap.add_argument("out")
+    ap.add_argument("files", nargs="+", metavar="part.stl ... out.gcode.3mf")
     ap.add_argument("--supports", required=True, choices=("off", "tree", "slim", "plate"))
     ap.add_argument("--brim", default="auto", choices=("auto", "outer", "none"))
     ap.add_argument("--nozzle", default="0.4")
@@ -40,7 +48,18 @@ def main():
                     help="slice the STL where it is (plate mm, origin front-left)")
     ap.add_argument("--place", metavar="X,Y", help="put the footprint's center at plate mm X,Y (origin front-left)")
     ap.add_argument("--allow-center", action="store_true", help="allow a footprint on the worn plate center")
+    ap.add_argument("--one-object", action="store_true",
+                    help="allow an STL of several separate pieces (sliced as one part that can't be skipped)")
     a = ap.parse_args()
+    if len(a.files) < 2:
+        ap.error("give at least one STL and the output file")
+    stls, a.out = a.files[:-1], a.files[-1]
+    meshes = [placement.load_tris(f) for f in stls]
+    for f, tris in zip(stls, meshes):
+        n = len(placement.pieces(tris))
+        if n > 1 and not a.one_object:
+            sys.exit("not sliced: %s holds %d separate pieces; give each part its own STL so a failed part can be "
+                     "skipped (--one-object to slice it as one part)" % (f, n))
     suffix = "" if a.nozzle == "0.4" else " %s nozzle" % a.nozzle
     machine = "Bambu Lab P2S %s nozzle" % a.nozzle
     quality = a.quality or ("0.20mm Standard @BBL P2S" + suffix)
@@ -67,22 +86,29 @@ def main():
     state = siteconf.path("state_dir")
     with tempfile.TemporaryDirectory() as tmp:
         pj, out = os.path.join(tmp, "process.json"), os.path.join(tmp, "out.gcode.3mf")
-        model, arrange, next_spot = os.path.abspath(a.stl), "1", None
+        models, arrange, next_spot = [os.path.abspath(f) for f in stls], "1", None
         if a.keep_position:
             arrange = "0"
         else:
-            tris = placement.load_tris(a.stl)
+            block = np.concatenate(meshes)
             if a.place:
                 x, _, y = a.place.partition(",")
                 spot = (float(x), float(y))
             else:
-                spot, next_spot = placement.pick_spot(tris, radius, placement.next_start(state))
+                spot, next_spot = placement.pick_spot(block, radius, placement.next_start(state))
             if spot:
-                moved = placement.move(tris, *spot)
-                if not placement.on_plate(placement.bbox(moved)):
-                    sys.exit("part runs off the plate at %g,%g" % spot)
-                model, arrange = os.path.join(tmp, "placed.stl"), "0"
-                placement.write_stl(model, moved)
+                x0, y0, x1, y1 = placement.bbox(block)
+                dx, dy = spot[0] - (x0 + x1) / 2, spot[1] - (y0 + y1) / 2
+                if not placement.on_plate([x0 + dx, y0 + dy, x1 + dx, y1 + dy]):
+                    sys.exit("parts run off the plate at %g,%g" % spot)
+                models, arrange = [], "0"
+                for i, (f, tris) in enumerate(zip(stls, meshes)):
+                    d = os.path.join(tmp, "p%d" % i)   # own folder: the file name is the part's name
+                    os.mkdir(d)
+                    models.append(os.path.join(d, os.path.basename(f)))
+                    placement.write_stl(models[-1], placement.shift(tris, dx, dy))
+            elif len(stls) > 1:
+                sys.exit("parts too big as a block to keep off the plate center; lay them out and use --keep-position")
             else:
                 print("too big to keep off the plate center; the slicer arranges it")
         with open(pj, "w") as f:
@@ -90,7 +116,7 @@ def main():
         r = subprocess.run([siteconf.path("appimage"), "--slice", "0", "--arrange", arrange, "--orient", "0",
                             "--load-settings", "%s;%s" % (os.path.join(prof, machine + ".json"), pj),
                             "--load-filaments", os.path.join(prof, filament + ".json"),
-                            "--export-3mf", out, model],
+                            "--export-3mf", out] + models,
                            capture_output=True, text=True, timeout=600, cwd=tmp)
         warns, err = slicecheck.read_result(os.path.join(tmp, "result.json"))
         if err or not os.path.isfile(out):
@@ -106,7 +132,15 @@ def main():
         b = placement.sliced_bbox(out)
         if b:
             print("on the plate: x %.0f-%.0f, y %.0f-%.0f mm (brim included; origin front-left)" % (b[0], b[2], b[1], b[3]))
-        centre = placement.centre_problem(b, placement.PLATE, radius)
+        found = parts.read_parts(out) or []
+        if len(stls) > 1:
+            if len(found) != len(stls):
+                sys.exit("not written: %d parts but %d skippable objects in the slice" % (len(stls), len(found)))
+            print("skippable parts:", ", ".join(p["name"] for p in found))
+        objs = placement.sliced_objects(out) if len(stls) > 1 else [b]
+        pad = 0 if a.brim == "none" or len(stls) == 1 else 5   # object boxes leave out a brim
+        centre = any(placement.centre_problem([o[0] - pad, o[1] - pad, o[2] + pad, o[3] + pad],
+                                              placement.PLATE, radius) for o in objs if o)
         if centre and not a.allow_center:
             sys.exit("not written: the print sits on the worn plate center (within %d mm); "
                      "use --place X,Y, or --allow-center to override" % radius)
