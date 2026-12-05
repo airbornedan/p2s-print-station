@@ -175,12 +175,8 @@ class MonitorTests(unittest.TestCase):
         self.mail.assert_not_called()
         self.assertFalse(self.watch.state['outbox'])
 
-    def test_send_integration_order_without_station_import(self):
+    def test_station_feeds_reports_without_station_import(self):
         tree = ast.parse(Path(__file__).with_name('station.py').read_text())
-        send = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'api_send')
-        source = ast.unparse(send)
-        self.assertLess(source.index('upload.py'), source.index('_print_monitor.expect'))
-        self.assertLess(source.index('_print_monitor.expect'), source.index('start.py'))
         callback = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_on_message')
         self.assertIn('_print_monitor.observe(p)', ast.unparse(callback))
 

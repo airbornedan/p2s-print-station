@@ -1,6 +1,8 @@
 # P2S print station
 
-LAN web page for a Bambu Lab P2S: pick a file, place it, slice, preview, print, watch. No Bambu Studio GUI or Handy.
+LAN web page for a Bambu Lab P2S: watch, pause, stop, skip parts, cameras. No Bambu Studio GUI or Handy.
+
+Slicing and starting prints are command-line tools in `tools/bambu`: `slice.py` (stops on slicer warnings), `upload.py`, `start.py`.
 
 Optional: remote monitoring through your web server, a phone app with push alerts, email alerts, public JSON status.
 
@@ -9,7 +11,7 @@ Optional: remote monitoring through your web server, a phone app with push alert
 ## Needs
 
 - Linux, Python 3.11+, ffmpeg
-- Bambu Studio AppImage (command-line slicing)
+- Bambu Studio AppImage (for `tools/bambu/slice.py`)
 - USB stick in the printer's screen port
 
 ## Install
@@ -31,17 +33,11 @@ cd ~/.local/share/print_station/bbl && <AppImage> --appimage-extract 'resources/
 Run: `cd ~/print-station/print_station && ~/.local/share/print_station/venv/bin/python station.py`, open `http://<host>:8078/`.
 As a service: `deploy/print-station.service` → `~/.config/systemd/user/`, then `systemctl --user enable --now print-station`.
 
-Vibration calibration runs on every 12th send (`vibration_every`), or when ticked on Send.
-
 Access code: from Bambu Studio's saved config, `$P2S_ACCESS_CODE`, or the page. It changes on cloud ↔ LAN switch.
 
 ## Phone alerts (ntfy)
 
 Every print, however it was started, alerts through [ntfy.sh](https://ntfy.sh): AMS spool switch, pause or run-out, printer error, no new layer for `stall_minutes` (20), finish. Put your topic in `~/.config/ntfy/topic` (`ntfy_topic_file`); no file, no alerts.
-
-Low spool: Send refuses when the slot has less than the job needs, unless **Let it run out** is ticked; the AMS then refills from a matching spool or the printer pauses.
-
-Slicer warnings: before sending, the station re-slices the file's model (about 2 s) to get the warnings Bambu Studio shows, such as "floating cantilever" (needs supports). Send refuses on a warning, or on a file it can't check (exported as G-code only), unless **Print despite slicer warning** is ticked.
 
 ## Email alerts
 
