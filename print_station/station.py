@@ -12,16 +12,16 @@ local endpoint and never waits on the printer.
 """
 import json, os, sys, threading, time
 import urllib.request
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools", "bambu"))
 import p2s  # noqa: E402
 import siteconf  # noqa: E402
-from plate_watchdog import PrintMonitor
+from plate_watchdog import PrintMonitor, email as send_email
 from job_alerts import JobAlerts
 from status_cache import StatusCache
 from link_policy import LinkPolicy
-from camera_relay import CameraHub, FFmpegReader, WebcamReader
+from camera_relay import CameraHub, FFmpegReader, MjpegReader, WebcamReader
 import parts as plate_parts
 from stick_cleanup import StickCleanup
 import settings as site_settings
@@ -47,21 +47,34 @@ _link = LinkPolicy()
 _print_monitor = PrintMonitor()
 
 
+def _publish_ntfy(topic, msg, pri):
+    req = urllib.request.Request("https://ntfy.sh/" + quote(topic, safe=""), data=msg.encode(),
+                                 headers={"Title": "Printer", "Priority": str(pri)})
+    with urllib.request.urlopen(req, timeout=15) as response:
+        response.read()
+
+
+def _ntfy_topic():
+    try:
+        with open(siteconf.path("ntfy_topic_file")) as file:
+            return file.read().strip()
+    except OSError:
+        return ""
+
+
 def _ntfy(msg, pri=4):
     """Phone alert through ntfy.sh; the topic lives in a private file (siteconf ntfy_topic_file)."""
     if not siteconf.get("phone_alerts"):
         return
-    try:
-        topic = open(siteconf.path("ntfy_topic_file")).read().strip()
-    except OSError:
+    topic = _ntfy_topic()
+    if not topic:
         return
+
     def send():
         try:
-            req = urllib.request.Request("https://ntfy.sh/" + topic, data=msg.encode(),
-                                         headers={"Title": "Printer", "Priority": str(pri)})
-            urllib.request.urlopen(req, timeout=15).read()
+            _publish_ntfy(topic, msg, pri)
         except Exception as e:
-            print("ntfy failed:", e, file=sys.stderr)
+            print("ntfy failed:", type(e).__name__, file=sys.stderr)
     threading.Thread(target=send, daemon=True).start()
 
 
@@ -195,7 +208,7 @@ def _control(cmd):
 
 def _cam_cmd(width=CAM_W, fps=10):
     """width None keeps the native 1080p."""
-    url = "rtsps://bblp:%s@%s:%d/streaming/live/1" % (p2s.code(), p2s.IP, p2s.CAM_PORT)
+    url = "rtsps://bblp:%s@%s:%d/streaming/live/1" % (quote(p2s.code(), safe=""), siteconf.get("printer_ip"), p2s.CAM_PORT)
     scale = ["-vf", "scale=%d:-2" % width] if width else []
     return ["ffmpeg", "-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "5000000", "-i", url] + scale + [
             "-r", str(fps), "-q:v", "6",
@@ -207,13 +220,21 @@ def _log_redacted(pipe):
     for line in iter(pipe.readline, b""):
         text = line.decode("utf-8", "replace").rstrip()
         code = p2s.code()
-        print("camera:", text.replace(code, "***") if code else text, file=sys.stderr, flush=True)
+        print("camera:", text.replace(code, "***").replace(quote(code, safe=""), "***") if code else text, file=sys.stderr, flush=True)
 
 
 # One reader serves every viewer at the local page's rate; remote and mobile viewers take 1 fps from it.
+def _webcam_reader():
+    url = siteconf.get("webcam_url")
+    parsed = urlparse(url)
+    if url and url != siteconf.DEFAULTS["webcam_url"][0] and parsed.path in ("", "/") and not parsed.query:
+        return WebcamReader(url.rstrip("/"))
+    return MjpegReader("" if url == siteconf.DEFAULTS["webcam_url"][0] else url)
+
+
 _cameras = CameraHub({
     "bambu": lambda: FFmpegReader(_cam_cmd(), log=_log_redacted),
-    "webcam": lambda: WebcamReader(siteconf.get("webcam_url")),
+    "webcam": _webcam_reader,
 })
 
 # Notification snapshots also reuse this reader instead of opening a second RTSP connection.
@@ -511,8 +532,96 @@ def _recording_on(p):
 # ---- Settings tab (LAN only: not in REMOTE_OK, so the remote listener refuses these) ----
 def _settings_view():
     fields = [{"key": k, "label": label, "type": "bool" if typ is bool else "int", "min": lo, "max": hi,
-               "help": hlp, "value": siteconf.get(k)} for k, label, typ, lo, hi, hlp in site_settings.FIELDS]
+               "help": hlp, "value": siteconf.get(k)} for k, label, typ, lo, hi, hlp in site_settings.FIELDS if k != "phone_alerts"]
     return {"fields": fields, "remote": {"on": printer_remote.is_on(), "status": printer_remote.status()}}
+
+
+def _printer_configured():
+    if siteconf.get("printer_ip") == siteconf.DEFAULTS["printer_ip"][0]:
+        return False
+    try:
+        return bool(p2s.serial() and p2s.code())
+    except (OSError, AttributeError, IndexError):
+        return False
+
+
+@app.get("/api/setup")
+def api_setup():
+    mail = site_settings.read_mail(siteconf.path("mail_config"))
+    camera = siteconf.get("webcam_url")
+    data = {
+        "configured": _printer_configured(),
+        "printer_ip": siteconf.get("printer_ip") if siteconf.get("printer_ip") != siteconf.DEFAULTS["printer_ip"][0] else "",
+        "printer_serial": siteconf.get("printer_serial"),
+        "phone_alerts": siteconf.get("phone_alerts"),
+        "topic": _ntfy_topic(),
+        "email_alerts": bool(mail) and siteconf.get("email_alerts"),
+        "webcam_url": camera if camera != siteconf.DEFAULTS["webcam_url"][0] else "",
+        "smtp_port": 587,
+        **{key: mail[key] for key in site_settings.MAIL_FIELDS if key in mail},
+    }
+    response = jsonify(data)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/api/setup/<section>")
+def api_setup_save(section):
+    try:
+        updates = site_settings.setup_values(section, request.get_json())
+        if section == "phone":
+            topic = updates.pop("topic", None)
+            if topic is not None:
+                site_settings.write_private(siteconf.path("ntfy_topic_file"), topic + "\n")
+        elif section == "email":
+            if updates.get("email_alerts"):
+                existing = site_settings.read_mail(siteconf.path("mail_config"))
+                if not (updates.get("smtp_password") or existing.get("smtp_password") or existing.get("app_password")):
+                    raise ValueError("Enter the SMTP password or app password.")
+                site_settings.save_mail(siteconf.path("mail_config"), updates)
+            updates = {"email_alerts": updates["email_alerts"]}
+        site_settings.save(siteconf.config_file(), updates)
+        siteconf.reload()
+        if section == "printer":
+            _reconnect.set()
+        return jsonify(ok=True, configured=_printer_configured())
+    except (ValueError, KeyError) as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except OSError:
+        return jsonify(ok=False, error="Could not save settings. Check file permissions."), 500
+
+
+@app.post("/api/setup-test/<section>")
+def api_setup_test(section):
+    request.get_json()  # Require JSON even though these actions use the saved settings.
+    try:
+        if section == "printer":
+            with _lock:
+                previous = _state["updated"]
+            _link.demand(time.time())
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                with _lock:
+                    if _state["connected"] and _state["updated"] > previous:
+                        return jsonify(ok=True, message="Received a fresh printer report.")
+                time.sleep(0.25)
+            return jsonify(ok=False, error="No fresh printer report. Check the IP, serial and LAN access code."), 502
+        if section == "phone":
+            topic = _ntfy_topic()
+            if not topic:
+                raise ValueError("Save your ntfy topic first.")
+            _publish_ntfy(topic, "Print Station test notification", 3)
+        elif section == "email":
+            if not siteconf.get("email_alerts") or not os.path.isfile(siteconf.path("mail_config")):
+                raise ValueError("Enable and save email alerts first.")
+            send_email("Print Station test", "Your Print Station email settings are working.", [])
+        else:
+            return jsonify(ok=False, error="Unknown test."), 404
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except Exception:
+        return jsonify(ok=False, error="Test failed. Check the saved settings and try again."), 502
+    return jsonify(ok=True, message="Test sent. Check your phone or inbox.")
 
 
 @app.get("/api/settings")
@@ -553,7 +662,13 @@ def api_settings_remote():
 
 @app.get("/")
 def index():
-    page = PAGE.replace("<body>", '<body class="remote">', 1) if _is_remote() else PAGE
+    if _is_remote():
+        page = PAGE.replace("<body>", '<body class="remote">', 1)
+    elif not _printer_configured():
+        page = PAGE.replace("<body>", '<body class="needs-setup">', 1)
+        page = page.replace('data-tab="settings">Settings', 'data-tab="settings">Set up printer', 1)
+    else:
+        page = PAGE
     return Response(page, mimetype="text/html")
 
 
@@ -646,6 +761,18 @@ select,input[type=text]{width:100%;font:inherit;color:var(--fg);background:#1115
 .zoom.on{display:block}
 .zoom img{width:100%;height:100%;object-fit:contain;display:block;cursor:zoom-out}
 .zoom .zbtns{position:absolute;top:12px;right:12px;display:flex;gap:8px}
+ .needs-setup [data-tab="settings"]{background:var(--accent);color:#101923;font-weight:650}
+.setup-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:16px}
+.setup-grid h2{font-size:17px;margin:0 0 12px}
+.setup-grid form{display:grid;gap:9px}
+.setup-grid label{display:grid;gap:4px}
+.setup-grid label:has(input[type="checkbox"]){display:flex;align-items:center;gap:8px}
+.setup-grid input:not([type="checkbox"]){box-sizing:border-box;width:100%;padding:8px;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--fg)}
+.setup-grid details{margin:5px 0}
+.setup-grid summary{cursor:pointer;color:var(--accent)}
+.setup-grid output{display:block;min-height:1.4em}
+.setup-grid img{width:100%;margin-top:8px}
+@media(max-width:750px){.setup-grid{grid-template-columns:1fr}}
 </style></head><body>
 <header>
   <span class="dot" id="link"></span><h1>Print station</h1>
@@ -728,6 +855,61 @@ select,input[type=text]{width:100%;font:inherit;color:var(--fg);background:#1115
   </section>
 
   <section class="panel hidden lanonly" id="panel-settings">
+    <div class="setup-grid">
+      <div class="card">
+        <h2>Printer connection</h2>
+        <form data-setup="printer">
+          <label>Printer LAN IP <input name="printer_ip" required placeholder="192.168.1.50"></label>
+          <label>Printer serial <input name="printer_serial" autocomplete="off" placeholder="Optional with Bambu Studio config"></label>
+          <label>LAN access code <input name="access_code" type="password" autocomplete="new-password" placeholder="Leave blank to use the saved code"></label>
+          <details><summary>Where to find these</summary><p>Find the IP and LAN access code in the printer’s network settings. Find the serial in the printer’s device information. The serial and code can also come from a Bambu Studio config saved on this machine. The access code can change when you switch printer modes. Control requires LAN and Developer Mode.</p></details>
+          <div><button type="submit">Save connection</button> <button type="button" data-test="printer">Test connection</button></div>
+          <output aria-live="polite"></output>
+        </form>
+      </div>
+      <div class="card">
+        <h2>Phone alerts</h2>
+        <form data-setup="phone">
+          <label><input name="phone_alerts" type="checkbox"> Enable ntfy alerts</label>
+          <ol>
+            <li>Install ntfy on your phone and subscribe to a hard-to-guess topic on ntfy.sh.</li>
+            <li>Enter the same topic below and save.</li>
+            <li>Send a test and check your phone.</li>
+          </ol>
+          <label>ntfy topic <input name="topic" autocomplete="off"></label>
+          <details><summary>Which alerts are sent?</summary><p>Print finish, printer errors, pauses or run-outs, AMS spool changes, and stalls. Anyone who knows an unprotected ntfy.sh topic can subscribe to it. Use a long random topic name.</p></details>
+          <div><button type="submit">Save phone alerts</button> <button type="button" data-test="phone">Send test notification</button></div>
+          <output aria-live="polite"></output>
+        </form>
+      </div>
+      <div class="card">
+        <h2>Email alerts</h2>
+        <form data-setup="email">
+          <label><input type="checkbox" name="email_alerts"> Enable email alerts</label>
+          <div id="smtp-fields" hidden>
+            <label>SMTP host <input name="smtp_host" placeholder="smtp.example.com"></label>
+            <label>SMTP port (STARTTLS) <input name="smtp_port" type="number" min="1" max="65535"></label>
+            <label>Sender address <input name="from_address" type="email"></label>
+            <label>Recipient address <input name="to_address" type="email"></label>
+            <label>SMTP username <input name="smtp_user" placeholder="Defaults to the sender address"></label>
+            <label>SMTP password <input name="smtp_password" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved password"></label>
+          </div>
+          <details><summary>Email setup help</summary><p>Use your provider’s SMTP submission host and STARTTLS port, usually 587. Use an app password if your provider requires one. If the test fails, check the username, password, and whether your relay allows the sender address.</p></details>
+          <div><button type="submit">Save email alerts</button> <button type="button" data-test="email">Send test email</button></div>
+          <output aria-live="polite"></output>
+        </form>
+      </div>
+      <div class="card">
+        <h2>Second camera</h2>
+        <form data-setup="camera">
+          <label>MJPEG stream URL <input name="webcam_url" type="url" placeholder="http://camera.local:8081/stream"></label>
+          <details><summary>Which camera URL works?</summary><p>Use the HTTP or HTTPS MJPEG stream URL, including its path. For the Print Station webcam service, use its base URL. Save it, then preview the stream. Leave the URL blank to disable the second camera.</p></details>
+          <div><button type="submit">Save camera</button> <button type="button" id="preview-camera">Preview saved camera</button></div>
+          <output aria-live="polite"></output>
+          <img id="setup-camera" alt="Second camera preview" hidden>
+        </form>
+      </div>
+    </div>
     <div class="setgrid">
       <div class="card">
         <div class="muted" style="margin-bottom:10px">Station settings · saved to config.toml, applied at once</div>
@@ -908,10 +1090,78 @@ document.addEventListener('visibilitychange',()=>{
 function showTab(name){
   document.querySelectorAll('.tab-btn').forEach(b=>b.classList.toggle('on',b.dataset.tab===name));
   document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('hidden',p.id!=='panel-'+name));
-  if(name==='settings') loadSettings();
+  if(name==='settings'){camStop();loadSettings();loadSetup();}
+  else if(!document.body.classList.contains('remote')){stopPreview();camStart();}
 }
 document.querySelectorAll('.tab-btn').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));
 // settings tab
+function setupProminence(configured){
+  document.body.classList.toggle('needs-setup',!configured);
+  document.querySelector('[data-tab="settings"]').textContent=configured?'Settings':'Set up printer';
+}
+function smtpFields(){ $('smtp-fields').hidden=!document.querySelector('[name="email_alerts"]').checked; }
+document.querySelector('[name="email_alerts"]').addEventListener('change',smtpFields);
+async function loadSetup(){
+  try{
+    const r=await fetch('/api/setup');
+    if(!r.ok) throw Error('Could not load setup settings.');
+    const data=await r.json();
+    setupProminence(data.configured);
+    for(const form of document.querySelectorAll('[data-setup]')){
+      for(const input of form.querySelectorAll('input')){
+        if(input.type==='checkbox') input.checked=!!data[input.name];
+        else if(input.type!=='password') input.value=data[input.name]??'';
+      }
+    }
+    smtpFields();
+  }catch(e){$('setmsg').textContent=e.message;}
+}
+async function setupAction(form,url,body){
+  const output=form.querySelector('output');
+  const buttons=form.querySelectorAll('button');
+  buttons.forEach(button=>button.disabled=true);
+  output.textContent='Working…';
+  try{
+    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const data=await r.json();
+    if(!data.ok) throw Error(data.error||'Request failed.');
+    if('configured' in data) setupProminence(data.configured);
+    output.textContent=data.message||'Saved.';
+    return true;
+  }catch(e){output.textContent=e.message;return false;}
+  finally{buttons.forEach(button=>button.disabled=false);}
+}
+document.querySelectorAll('[data-setup]').forEach(form=>form.addEventListener('submit',async event=>{
+  event.preventDefault();
+  const data={};
+  for(const input of form.querySelectorAll('input')){
+    if(form.dataset.setup==='email' && $('smtp-fields').hidden && input.type!=='checkbox') continue;
+    data[input.name]=input.type==='checkbox'?input.checked:input.value;
+  }
+  if(await setupAction(form,'/api/setup/'+form.dataset.setup,data)){
+    form.querySelectorAll('input[type="password"]').forEach(input=>input.value='');
+  }
+}));
+document.querySelectorAll('[data-test]').forEach(button=>button.addEventListener('click',()=>{
+  setupAction(button.form,'/api/setup-test/'+button.dataset.test,{});
+}));
+let previewTimer;
+function stopPreview(){
+  clearTimeout(previewTimer);
+  $('setup-camera').removeAttribute('src');
+  $('setup-camera').hidden=true;
+}
+$('setup-camera').addEventListener('error',()=>{
+  if(!$('setup-camera').hasAttribute('src')) return;
+  stopPreview();
+  $('preview-camera').form.querySelector('output').textContent='Camera unavailable. Check the saved MJPEG URL.';
+});
+$('preview-camera').addEventListener('click',()=>{
+  stopPreview();
+  $('setup-camera').hidden=false;
+  $('setup-camera').src=camUrl('webcam');
+  previewTimer=setTimeout(stopPreview,60000);
+});
 async function loadSettings(){
   const r=await fetch('/api/settings'); if(!r.ok){$('setmsg').textContent='Not available here.';return;}
   showSettings(await r.json());

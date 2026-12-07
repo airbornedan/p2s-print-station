@@ -13,7 +13,7 @@ Optional: remote monitoring through your web server, a phone app with push alert
 ## Needs
 
 - Linux, Python 3.11+, ffmpeg
-- Bambu Studio AppImage (for `tools/bambu/slice.py`)
+- Bambu Studio AppImage (optional, for `tools/bambu/slice.py`)
 - USB stick in the printer's screen port
 
 ## Install
@@ -26,7 +26,7 @@ mkdir -p ~/.config/print_station
 cp ~/print-station/config.example.toml ~/.config/print_station/config.toml   # then edit
 ```
 
-Extract the P2S profiles from the AppImage (not shipped; AGPL):
+For command-line slicing, extract the P2S profiles from the AppImage (not shipped; AGPL):
 
 ```
 cd ~/.local/share/print_station/bbl && <AppImage> --appimage-extract 'resources/profiles/BBL*'
@@ -35,15 +35,17 @@ cd ~/.local/share/print_station/bbl && <AppImage> --appimage-extract 'resources/
 Run: `cd ~/print-station/print_station && ~/.local/share/print_station/venv/bin/python station.py`, open `http://<host>:8078/`.
 As a service: `deploy/print-station.service` → `~/.config/systemd/user/`, then `systemctl --user enable --now print-station`.
 
-Access code: from Bambu Studio's saved config, `$P2S_ACCESS_CODE`, or the page. It changes on cloud ↔ LAN switch.
+Open **Set up printer** on the monitor for first-time configuration. Enter the printer's LAN IP, serial, and access code, then save and test the connection. The serial and code can also come from Bambu Studio's saved config. Environment overrides (`P2S_IP`, `P2S_SERIAL`, and `P2S_ACCESS_CODE`) take precedence. The access code changes on a cloud ↔ LAN switch.
+
+After setup, use **Settings** to configure optional phone alerts, email alerts, or a second camera. Each section has setup help and a test or preview. The Settings page is available on the station's LAN listener.
 
 ## Phone alerts (ntfy)
 
-Every print, however it was started, alerts through [ntfy.sh](https://ntfy.sh): AMS spool switch, pause or run-out, printer error, no new layer for `stall_minutes` (20), finish. Put your topic in `~/.config/ntfy/topic` (`ntfy_topic_file`); no file, no alerts.
+Every print, however it was started, alerts through [ntfy.sh](https://ntfy.sh): AMS spool switch, pause or run-out, printer error, no new layer for `stall_minutes` (20), finish. Install ntfy on your phone, subscribe to a long random topic on ntfy.sh, and enter that same topic under **Settings → Phone alerts**. Save and send a test notification. You can also put the topic directly in `~/.config/ntfy/topic` (`ntfy_topic_file`).
 
 ## Email alerts
 
-`~/.config/print_station/mail.toml`:
+Use **Settings → Email alerts** to save your SMTP settings and send a test email. Automatic end-of-print email for prints launched from the command-line tools is pending. For file-based setup, use `~/.config/print_station/mail.toml`:
 
 ```
 [mail]

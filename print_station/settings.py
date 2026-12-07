@@ -1,5 +1,12 @@
 """Settings tab: a few site settings edited from the LAN page, saved into config.toml (comments and tables kept)."""
-import os, re, threading
+import ipaddress
+import json
+import os
+import re
+import tempfile
+import threading
+from pathlib import Path
+from urllib.parse import urlsplit
 
 try:
     import tomllib
@@ -40,6 +47,8 @@ def validate(updates):
 
 
 def _toml(v):
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)
     return ("true" if v else "false") if isinstance(v, bool) else str(v)
 
 
@@ -69,14 +78,95 @@ def save(path, updates):
     """Write updates into the config file atomically; refuses a result that does not parse."""
     path = os.path.expanduser(path)
     with _lock:
-        text = open(path).read() if os.path.isfile(path) else ""
+        text = Path(path).read_text() if os.path.isfile(path) else ""
         out = apply_text(text, updates)
         if tomllib:
             tomllib.loads(out)
-        tmp = path + ".tmp"
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(tmp, "w") as f:
-            f.write(out)
-        if os.path.isfile(path):
-            os.chmod(tmp, os.stat(path).st_mode & 0o777)
-        os.replace(tmp, path)
+        mode = os.stat(path).st_mode & 0o777 if os.path.isfile(path) else 0o600
+        write_private(path, out, 0o600 if "access_code" in updates else mode)
+
+
+def write_private(path, text, mode=0o600):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
+        file.write(text)
+        os.fchmod(file.fileno(), mode)
+    os.replace(file.name, path)
+
+
+MAIL_FIELDS = ("smtp_host", "smtp_port", "from_address", "to_address", "smtp_user")
+
+
+def read_mail(path):
+    try:
+        with open(path, "rb") as file:
+            return tomllib.load(file).get("mail", {})
+    except FileNotFoundError:
+        return {}
+
+
+def save_mail(path, values):
+    with _lock:
+        mail = read_mail(path)
+        for key in MAIL_FIELDS:
+            if key in values:
+                mail[key] = values[key]
+        if values.get("smtp_password"):
+            mail["smtp_password"] = values["smtp_password"]
+        if not mail.get("smtp_user"):
+            mail.pop("smtp_user", None)
+        write_private(path, "[mail]\n" + "".join(f"{key} = {_toml(value)}\n" for key, value in mail.items()))
+
+
+def setup_values(section, values):
+    keys = {
+        "printer": ("printer_ip", "printer_serial", "access_code"),
+        "phone": ("topic", "phone_alerts"),
+        "email": (*MAIL_FIELDS, "smtp_password", "email_alerts"),
+        "camera": ("webcam_url",),
+    }
+    if section not in keys or not isinstance(values, dict) or set(values) - set(keys[section]):
+        raise ValueError("Invalid settings section.")
+    cleaned = {}
+    for key, value in values.items():
+        if key in ("phone_alerts", "email_alerts"):
+            if type(value) is not bool:
+                raise ValueError("Select whether alerts are enabled.")
+        elif key == "smtp_port":
+            try:
+                value = int(value)
+            except (ValueError, TypeError):
+                raise ValueError("Enter a valid SMTP port.") from None
+            if not 1 <= value <= 65535:
+                raise ValueError("Enter a valid SMTP port.")
+        elif not isinstance(value, str) or len(value) > 512 or any(ord(c) < 32 for c in value):
+            raise ValueError("Use a single line for each setting.")
+        elif key != "smtp_password":
+            value = value.strip()
+        cleaned[key] = value
+    if section == "printer":
+        try:
+            ipaddress.IPv4Address(cleaned.get("printer_ip", ""))
+        except ValueError:
+            raise ValueError("Enter the printer's IPv4 address.") from None
+        serial = cleaned.get("printer_serial", "")
+        if serial and not re.fullmatch(r"[A-Za-z0-9]+", serial):
+            raise ValueError("Enter the printer serial using letters and numbers.")
+        if not cleaned.get("access_code"):
+            cleaned.pop("access_code", None)
+    if section == "phone" and cleaned.get("topic") and not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", cleaned["topic"]):
+        raise ValueError("Use up to 64 letters, numbers, underscores or hyphens in the ntfy topic.")
+    if section == "email" and cleaned.get("email_alerts"):
+        if not all(cleaned.get(key) for key in MAIL_FIELDS[:-1]):
+            raise ValueError("Enter the SMTP host, port, sender and recipient.")
+        for key in ("from_address", "to_address"):
+            if not re.fullmatch(r"[^\s@,;<>]+@[^\s@,;<>]+", cleaned[key]):
+                raise ValueError("Enter one email address per field.")
+    if section == "camera" and cleaned.get("webcam_url"):
+        url = urlsplit(cleaned["webcam_url"])
+        if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password or url.fragment:
+            raise ValueError("Enter an HTTP or HTTPS MJPEG URL without credentials.")
+        if url.port is not None and not 1 <= url.port <= 65535:
+            raise ValueError("Enter a valid camera port.")
+    return cleaned

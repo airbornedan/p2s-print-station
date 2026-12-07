@@ -3,6 +3,7 @@
 
 # Printer
 printer_ip = "192.0.2.10"
+printer_serial = ""       # empty: use Bambu Studio’s saved serial
 access_code = ""          # empty: use Bambu Studio's saved code or $P2S_ACCESS_CODE
 bambu_studio_conf = "~/.config/BambuStudio/BambuStudio.conf"   # printer serial is read here
 
@@ -25,7 +26,7 @@ venv_python = "~/.local/share/print_station/venv/bin/python"
 appimage = "~/applications/Bambu_Studio.AppImage"
 profiles_dir = "~/.local/share/print_station/bbl/squashfs-root/resources/profiles/BBL"
 
-# Second camera (optional): any MJPEG stream that sees the plate
+# Second camera (optional): webcam service base URL or an MJPEG URL with a stream path
 webcam_url = "http://192.0.2.20:8081"
 camera_width = 1280
 
@@ -41,6 +42,7 @@ mobile_enabled = false
 mobile_origin = "https://print.example.com"
 
 # Email alerts (optional; holds a password, so a separate file)
+email_alerts = true       # configured mail.toml is required to send
 mail_config = "~/.config/print_station/mail.toml"
 
 # Per-filament slice defaults: filament profile -> slicer settings (filament or process keys).

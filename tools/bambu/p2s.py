@@ -22,7 +22,7 @@ def _conf():
 
 
 def serial():
-    return _conf()[0]
+    return siteconf.get("printer_serial") or _conf()[0]
 
 
 def code():
@@ -49,7 +49,7 @@ def connect(on_message=None, on_up=None, on_down=None):
     c.on_connect = up
     if on_down:
         c.on_disconnect = lambda client, userdata, flags, reason, props: on_down()
-    c.connect(IP, MQTT_PORT, 20)
+    c.connect(siteconf.get("printer_ip"), MQTT_PORT, 20)
     c.subscribe(topic)
     return c, sn
 

@@ -11,6 +11,8 @@ except ImportError:  # Python < 3.11
 # key: (default, environment variable or None)
 DEFAULTS = {
     "printer_ip": ("192.0.2.10", "P2S_IP"),
+    "printer_serial": ("", "P2S_SERIAL"),
+    "email_alerts": (True, None),
     "access_code": ("", "P2S_ACCESS_CODE"),
     "bambu_studio_conf": ("~/.config/BambuStudio/BambuStudio.conf", None),
     "port": (8078, "PRINT_STATION_PORT"),

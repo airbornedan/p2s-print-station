@@ -19,6 +19,8 @@ TERMINAL = {'FINISH', 'FAILED', 'STOP', 'CANCEL', 'IDLE'}
 def email(subject, body, shots):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools/bambu'))
     import siteconf
+    if not siteconf.get('email_alerts') or not os.path.isfile(siteconf.path('mail_config')):
+        return
     with open(siteconf.path('mail_config'), 'rb') as config:
         m = tomllib.load(config)['mail']
     msg = EmailMessage()

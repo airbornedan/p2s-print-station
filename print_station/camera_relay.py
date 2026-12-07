@@ -54,6 +54,22 @@ class FFmpegReader:
         self.proc.stdout.close()
 
 
+class MjpegReader:
+    def __init__(self, url):
+        if not url:
+            raise ValueError("Second camera is not configured")
+        self.response = urllib.request.urlopen(url, timeout=5)
+
+    def read(self):
+        data = self.response.read1(65536)
+        if not data:
+            raise OSError("Camera connection ended")
+        return data
+
+    def close(self):
+        self.response.close()
+
+
 class WebcamReader:
     skip_frames = 10   # the first frames after the camera opens are often corrupt
 
