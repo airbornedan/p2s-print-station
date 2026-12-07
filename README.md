@@ -2,6 +2,8 @@
 
 LAN web page for a Bambu Lab P2S: watch, pause, stop, skip parts, cameras. No Bambu Studio GUI or Handy.
 
+![Print Station monitor showing a completed print, the printer camera, temperature readings, controls, and AMS filament levels](docs/print-station-monitor.png)
+
 Slicing and starting prints are command-line tools in `tools/bambu`: `slice.py` (stops on slicer warnings), `upload.py`, `start.py`.
 
 Optional: remote monitoring through your web server, a phone app with push alerts, email alerts, public JSON status.
