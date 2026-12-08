@@ -34,31 +34,16 @@ class AlertsTest(unittest.TestCase):
         a.observe({'print_error': 1234})
         self.assertEqual(len(sent), 1)
 
-    def test_switch_while_paused_for_runout(self):
-        a, sent, _ = make(); running(a)
-        a.observe({'gcode_state': 'PAUSE', 'stg_cur': 6, 'ams': {'tray_now': '255'}})
-        a.observe({'ams': {'tray_now': '0'}})
-        self.assertEqual(len(sent), 2)       # the pause, then the new spool
+    def test_start(self):
+        a, sent, _ = make()
+        a.observe({'gcode_state': 'IDLE', 'subtask_name': 'holder'})
+        running(a, layer=0)
+        self.assertEqual(sent, [('holder: started.', 3)])
 
-    def test_spool_switch(self):
+    def test_spool_switch_is_quiet(self):
         a, sent, _ = make(); running(a)
         a.observe({'ams': {'tray_now': '0'}})
-        self.assertEqual(len(sent), 1)
-        self.assertIn('slot 2 to slot 1', sent[0][0])
-
-    def test_first_load_is_not_a_switch(self):
-        a, sent, _ = make(); running(a, layer=0, tray='255')
-        a.observe({'ams': {'tray_now': '1'}})
-        a.observe({'layer_num': 1})
         self.assertEqual(sent, [])
-
-    def test_refill_through_unload(self):
-        a, sent, _ = make(); running(a)
-        a.observe({'ams': {'tray_now': '255'}})
-        self.assertEqual(sent, [])
-        a.observe({'ams': {'tray_now': '0'}})
-        self.assertEqual(len(sent), 1)       # auto-refill: unload (255), then the next spool
-        self.assertIn('slot 2 to slot 1', sent[0][0])
 
     def test_runout_pause(self):
         a, sent, _ = make(); running(a)

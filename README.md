@@ -6,7 +6,7 @@ LAN web page for a Bambu Lab P2S: watch, pause, stop, skip parts, cameras. No Ba
 
 Slicing and starting prints are command-line tools in `tools/bambu`: `slice.py` (stops on slicer warnings), `upload.py`, `start.py`.
 
-Optional: remote monitoring through your web server, a phone app with push alerts, email alerts, public JSON status.
+Optional: remote monitoring through your web server, a phone app (status, AMS, camera), public JSON status.
 
 **Caveats:** unofficial; firmware updates may break it. Flask's dev server: keep it on the LAN or behind the remote layer. Print control needs the printer in LAN + Developer mode.
 
@@ -37,25 +37,11 @@ As a service: `deploy/print-station.service` → `~/.config/systemd/user/`, then
 
 Open **Set up printer** on the monitor for first-time configuration. Enter the printer's LAN IP, serial, and access code, then save and test the connection. The serial and code can also come from Bambu Studio's saved config. Environment overrides (`P2S_IP`, `P2S_SERIAL`, and `P2S_ACCESS_CODE`) take precedence. The access code changes on a cloud ↔ LAN switch.
 
-After setup, use **Settings** to configure optional phone alerts, email alerts, or a second camera. Each section has setup help and a test or preview. The Settings page is available on the station's LAN listener.
+After setup, use **Settings** to configure optional phone alerts or a second camera. Each section has setup help and a test or preview. The Settings page is available on the station's LAN listener.
 
 ## Phone alerts (ntfy)
 
-Every print, however it was started, alerts through [ntfy.sh](https://ntfy.sh): AMS spool switch, pause or run-out, printer error, no new layer for `stall_minutes` (20), finish. Install ntfy on your phone, subscribe to a long random topic on ntfy.sh, and enter that same topic under **Settings → Phone alerts**. Save and send a test notification. You can also put the topic directly in `~/.config/ntfy/topic` (`ntfy_topic_file`).
-
-## Email alerts
-
-Use **Settings → Email alerts** to save your SMTP settings and send a test email. Automatic end-of-print email for prints launched from the command-line tools is pending. For file-based setup, use `~/.config/print_station/mail.toml`:
-
-```
-[mail]
-smtp_host = "smtp.example.com"
-smtp_port = 587
-from_address = "printer@example.com"
-to_address = "you@example.com"
-smtp_password = "..."
-# smtp_user = "..."   # if not the from address
-```
+Every print, however it was started, alerts through [ntfy.sh](https://ntfy.sh): start, pause or run-out, printer error, no new layer for at least `stall_minutes` (20), finish. Install ntfy on your phone, subscribe to a long random topic on ntfy.sh, and enter that same topic under **Settings → Phone alerts**. Save and send a test notification. You can also put the topic directly in `~/.config/ntfy/topic` (`ntfy_topic_file`).
 
 ## Remote monitoring (optional)
 
@@ -84,7 +70,7 @@ printer-remote off
 From `print_station/`:
 
 ```
-python -m unittest test_link_policy test_gcodecheck test_slicecheck test_settings test_stick_cleanup test_plate_centre test_plate_watchdog test_printer_stage mobile.test_mobile mobile.test_push
+python -m unittest test_link_policy test_gcodecheck test_slicecheck test_settings test_stick_cleanup test_plate_centre test_printer_stage mobile.test_mobile mobile.test_push
 (cd json_status && python -m unittest discover -p 'test_*.py')
 ```
 

@@ -17,7 +17,6 @@ from urllib.parse import quote, urlparse
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools", "bambu"))
 import p2s  # noqa: E402
 import siteconf  # noqa: E402
-from plate_watchdog import PrintMonitor, email as send_email
 from job_alerts import JobAlerts
 from status_cache import StatusCache
 from link_policy import LinkPolicy
@@ -33,7 +32,6 @@ from flask import Flask, jsonify, request, Response  # noqa: E402
 
 PORT = siteconf.get("port")
 REMOTE_PORT = siteconf.get("remote_port")   # tunnel target; always remote
-CAM_W = siteconf.get("camera_width")  # downscale the 1080p stream for the page
 
 # ---- live printer state, kept fresh by one persistent MQTT client -------------------------
 
@@ -44,7 +42,6 @@ _reconnect = threading.Event()   # set to force the MQTT loop to drop and reconn
 _link = LinkPolicy()
 
 
-_print_monitor = PrintMonitor()
 
 
 def _publish_ntfy(topic, msg, pri):
@@ -111,7 +108,6 @@ def _on_message(c, u, m):
             _state["ams_updated"] = _state["updated"]
     # Monitor consumes raw reports, never stale fields from the merged UI snapshot.
     _mobile_status.observe(p)
-    _print_monitor.observe(p)
     _job_alerts.observe(p)
     _stick_cleanup.observe(p)
 
@@ -206,7 +202,7 @@ def _control(cmd):
 
 # ---- camera: RTSP-over-TLS (port 322, LAN + Developer mode) relayed to the browser as MJPEG ----
 
-def _cam_cmd(width=CAM_W, fps=10):
+def _cam_cmd(width=None, fps=10):
     """width None keeps the native 1080p."""
     url = "rtsps://bblp:%s@%s:%d/streaming/live/1" % (quote(p2s.code(), safe=""), siteconf.get("printer_ip"), p2s.CAM_PORT)
     scale = ["-vf", "scale=%d:-2" % width] if width else []
@@ -233,12 +229,10 @@ def _webcam_reader():
 
 
 _cameras = CameraHub({
-    "bambu": lambda: FFmpegReader(_cam_cmd(), log=_log_redacted),
+    "bambu": lambda: FFmpegReader(_cam_cmd(siteconf.get("camera_width")), log=_log_redacted),
     "webcam": _webcam_reader,
 })
 
-# Notification snapshots also reuse this reader instead of opening a second RTSP connection.
-_print_monitor.camera = _cameras.snapshot
 _mobile_push = None
 _mobile_devices = None
 if siteconf.get("mobile_enabled"):
@@ -246,7 +240,6 @@ if siteconf.get("mobile_enabled"):
     from mobile.push import PushService
     _mobile_devices = Devices()
     _mobile_push = PushService(_mobile_devices, origin=siteconf.get("mobile_origin"))
-    _print_monitor.notify = _mobile_push.deliver
 
 
 
@@ -547,7 +540,6 @@ def _printer_configured():
 
 @app.get("/api/setup")
 def api_setup():
-    mail = site_settings.read_mail(siteconf.path("mail_config"))
     camera = siteconf.get("webcam_url")
     data = {
         "configured": _printer_configured(),
@@ -555,10 +547,7 @@ def api_setup():
         "printer_serial": siteconf.get("printer_serial"),
         "phone_alerts": siteconf.get("phone_alerts"),
         "topic": _ntfy_topic(),
-        "email_alerts": bool(mail) and siteconf.get("email_alerts"),
         "webcam_url": camera if camera != siteconf.DEFAULTS["webcam_url"][0] else "",
-        "smtp_port": 587,
-        **{key: mail[key] for key in site_settings.MAIL_FIELDS if key in mail},
     }
     response = jsonify(data)
     response.headers["Cache-Control"] = "no-store"
@@ -573,13 +562,6 @@ def api_setup_save(section):
             topic = updates.pop("topic", None)
             if topic is not None:
                 site_settings.write_private(siteconf.path("ntfy_topic_file"), topic + "\n")
-        elif section == "email":
-            if updates.get("email_alerts"):
-                existing = site_settings.read_mail(siteconf.path("mail_config"))
-                if not (updates.get("smtp_password") or existing.get("smtp_password") or existing.get("app_password")):
-                    raise ValueError("Enter the SMTP password or app password.")
-                site_settings.save_mail(siteconf.path("mail_config"), updates)
-            updates = {"email_alerts": updates["email_alerts"]}
         site_settings.save(siteconf.config_file(), updates)
         siteconf.reload()
         if section == "printer":
@@ -611,17 +593,13 @@ def api_setup_test(section):
             if not topic:
                 raise ValueError("Save your ntfy topic first.")
             _publish_ntfy(topic, "Print Station test notification", 3)
-        elif section == "email":
-            if not siteconf.get("email_alerts") or not os.path.isfile(siteconf.path("mail_config")):
-                raise ValueError("Enable and save email alerts first.")
-            send_email("Print Station test", "Your Print Station email settings are working.", [])
         else:
             return jsonify(ok=False, error="Unknown test."), 404
     except ValueError as exc:
         return jsonify(ok=False, error=str(exc)), 400
     except Exception:
         return jsonify(ok=False, error="Test failed. Check the saved settings and try again."), 502
-    return jsonify(ok=True, message="Test sent. Check your phone or inbox.")
+    return jsonify(ok=True, message="Test sent. Check your phone.")
 
 
 @app.get("/api/settings")
@@ -691,7 +669,7 @@ nav.tabs{display:flex;gap:6px}
 .statusbar{max-width:1200px;margin:16px auto 0;padding:0 16px}
 main{max-width:1200px;margin:0 auto;padding:16px}
 .panel.hidden{display:none}
-.setgrid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));align-items:start}
+.setgrid{display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;margin-bottom:16px}
 .setrow{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}
 .setrow:last-child{border-bottom:0}.setrow label{flex:1}.setrow .muted{display:block;font-size:13px}
 .setrow input[type=number]{width:80px;font:inherit;color:var(--fg);background:#2a3140;border:1px solid var(--line);border-radius:8px;padding:5px 8px}
@@ -772,7 +750,7 @@ select,input[type=text]{width:100%;font:inherit;color:var(--fg);background:#1115
 .setup-grid summary{cursor:pointer;color:var(--accent)}
 .setup-grid output{display:block;min-height:1.4em}
 .setup-grid img{width:100%;margin-top:8px}
-@media(max-width:750px){.setup-grid{grid-template-columns:1fr}}
+@media(max-width:750px){.setup-grid,.setgrid{grid-template-columns:1fr}}
 </style></head><body>
 <header>
   <span class="dot" id="link"></span><h1>Print station</h1>
@@ -877,42 +855,15 @@ select,input[type=text]{width:100%;font:inherit;color:var(--fg);background:#1115
             <li>Send a test and check your phone.</li>
           </ol>
           <label>ntfy topic <input name="topic" autocomplete="off"></label>
-          <details><summary>Which alerts are sent?</summary><p>Print finish, printer errors, pauses or run-outs, AMS spool changes, and stalls. Anyone who knows an unprotected ntfy.sh topic can subscribe to it. Use a long random topic name.</p></details>
+          <details><summary>Which alerts are sent?</summary><p>Print start and finish, printer errors, pauses or run-outs, and stalls. Anyone who knows an unprotected ntfy.sh topic can subscribe to it. Use a long random topic name.</p></details>
           <div><button type="submit">Save phone alerts</button> <button type="button" data-test="phone">Send test notification</button></div>
           <output aria-live="polite"></output>
-        </form>
-      </div>
-      <div class="card">
-        <h2>Email alerts</h2>
-        <form data-setup="email">
-          <label><input type="checkbox" name="email_alerts"> Enable email alerts</label>
-          <div id="smtp-fields" hidden>
-            <label>SMTP host <input name="smtp_host" placeholder="smtp.example.com"></label>
-            <label>SMTP port (STARTTLS) <input name="smtp_port" type="number" min="1" max="65535"></label>
-            <label>Sender address <input name="from_address" type="email"></label>
-            <label>Recipient address <input name="to_address" type="email"></label>
-            <label>SMTP username <input name="smtp_user" placeholder="Defaults to the sender address"></label>
-            <label>SMTP password <input name="smtp_password" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved password"></label>
-          </div>
-          <details><summary>Email setup help</summary><p>Use your provider’s SMTP submission host and STARTTLS port, usually 587. Use an app password if your provider requires one. If the test fails, check the username, password, and whether your relay allows the sender address.</p></details>
-          <div><button type="submit">Save email alerts</button> <button type="button" data-test="email">Send test email</button></div>
-          <output aria-live="polite"></output>
-        </form>
-      </div>
-      <div class="card">
-        <h2>Second camera</h2>
-        <form data-setup="camera">
-          <label>MJPEG stream URL <input name="webcam_url" type="url" placeholder="http://camera.local:8081/stream"></label>
-          <details><summary>Which camera URL works?</summary><p>Use the HTTP or HTTPS MJPEG stream URL, including its path. For the Print Station webcam service, use its base URL. Save it, then preview the stream. Leave the URL blank to disable the second camera.</p></details>
-          <div><button type="submit">Save camera</button> <button type="button" id="preview-camera">Preview saved camera</button></div>
-          <output aria-live="polite"></output>
-          <img id="setup-camera" alt="Second camera preview" hidden>
         </form>
       </div>
     </div>
     <div class="setgrid">
       <div class="card">
-        <div class="muted" style="margin-bottom:10px">Station settings · saved to config.toml, applied at once</div>
+        <div class="muted" style="margin-bottom:10px">Station settings · saved to config.toml</div>
         <div id="setfields"></div>
         <div class="muted" id="setmsg"></div>
       </div>
@@ -924,6 +875,18 @@ select,input[type=text]{width:100%;font:inherit;color:var(--fg);background:#1115
           <button data-remote="extend">Extend 1 h</button><button class="stop" data-remote="off">Off</button>
         </div>
         <div class="muted" id="remmsg"></div>
+      </div>
+    </div>
+    <div class="setup-grid">
+      <div class="card">
+        <h2>Second camera</h2>
+        <form data-setup="camera">
+          <label>MJPEG stream URL <input name="webcam_url" type="url" placeholder="http://camera.local:8081/stream"></label>
+          <details><summary>Which camera URL works?</summary><p>Use the HTTP or HTTPS MJPEG stream URL, including its path. For the Print Station webcam service, use its base URL. Save it, then preview the stream. Leave the URL blank to disable the second camera.</p></details>
+          <div><button type="submit">Save camera</button> <button type="button" id="preview-camera">Preview saved camera</button></div>
+          <output aria-live="polite"></output>
+          <img id="setup-camera" alt="Second camera preview" hidden>
+        </form>
       </div>
     </div>
   </section>
@@ -1099,8 +1062,6 @@ function setupProminence(configured){
   document.body.classList.toggle('needs-setup',!configured);
   document.querySelector('[data-tab="settings"]').textContent=configured?'Settings':'Set up printer';
 }
-function smtpFields(){ $('smtp-fields').hidden=!document.querySelector('[name="email_alerts"]').checked; }
-document.querySelector('[name="email_alerts"]').addEventListener('change',smtpFields);
 async function loadSetup(){
   try{
     const r=await fetch('/api/setup');
@@ -1113,7 +1074,6 @@ async function loadSetup(){
         else if(input.type!=='password') input.value=data[input.name]??'';
       }
     }
-    smtpFields();
   }catch(e){$('setmsg').textContent=e.message;}
 }
 async function setupAction(form,url,body){
@@ -1135,7 +1095,6 @@ document.querySelectorAll('[data-setup]').forEach(form=>form.addEventListener('s
   event.preventDefault();
   const data={};
   for(const input of form.querySelectorAll('input')){
-    if(form.dataset.setup==='email' && $('smtp-fields').hidden && input.type!=='checkbox') continue;
     data[input.name]=input.type==='checkbox'?input.checked:input.value;
   }
   if(await setupAction(form,'/api/setup/'+form.dataset.setup,data)){

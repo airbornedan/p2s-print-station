@@ -65,6 +65,22 @@ def pick_spot(tris, radius, start=0):
     return None, start
 
 
+TOWER = (45, 60)   # room kept for a multi-color prime tower: 35 mm wide plus brim; depth grows with purging
+
+
+def tower_spot(b, radius, gap=10):
+    """Prime tower position (wipe_tower_x, wipe_tower_y: its front-left corner) in a plate corner, clear of
+    the print's footprint b by gap mm and of the center circle; None if no corner is free."""
+    w, d = TOWER
+    for x, y in ((PLATE - EDGE - w, PLATE - EDGE - d), (EDGE, PLATE - EDGE - d),
+                 (PLATE - EDGE - w, EDGE), (EDGE, EDGE)):
+        t = [x, y, x + w, y + d]
+        clear = t[2] + gap <= b[0] or b[2] + gap <= t[0] or t[3] + gap <= b[1] or b[3] + gap <= t[1]
+        if clear and not _touches(t, radius):
+            return x + 5, y + 5   # the tower and its brim sit inside the kept room
+    return None
+
+
 def _touches(b, radius):
     c = PLATE / 2
     dx, dy = max(b[0] - c, 0, c - b[2]), max(b[1] - c, 0, c - b[3])
@@ -123,6 +139,15 @@ def sliced_objects(path):
     try:
         with zipfile.ZipFile(path) as z:
             return [o["bbox"] for o in json.loads(z.read("Metadata/plate_1.json")).get("bbox_objects", [])]
+    except Exception:
+        return []
+
+
+def sliced_names(path):
+    """Object names of a sliced .gcode.3mf ("wipe_tower" is a multi-color prime tower); [] if unreadable."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            return [o.get("name") for o in json.loads(z.read("Metadata/plate_1.json")).get("bbox_objects", [])]
     except Exception:
         return []
 

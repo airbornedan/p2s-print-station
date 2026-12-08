@@ -41,10 +41,6 @@ status_key = "~/.ssh/printer_status"
 mobile_enabled = false
 mobile_origin = "https://print.example.com"
 
-# Email alerts (optional; holds a password, so a separate file)
-email_alerts = true       # configured mail.toml is required to send
-mail_config = "~/.config/print_station/mail.toml"
-
 # Per-filament slice defaults: filament profile -> slicer settings (filament or process keys).
 # [filament_overrides."Bambu PLA Basic @BBL P2S"]
 # nozzle_temperature = 210

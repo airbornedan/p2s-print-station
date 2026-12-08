@@ -16,9 +16,12 @@ except ImportError:  # Python < 3.11
 # key, label, type, min, max, help
 FIELDS = [
     ("phone_alerts", "Phone alerts", bool, None, None, "ntfy pushes for errors, stalls and finished jobs"),
-    ("stall_minutes", "Stall alert after", int, 5, 240, "minutes without a new layer"),
+    ("stall_minutes", "Stall alert after", int, 5, 240,
+     "at least this many minutes without a new layer; longer when layers are slow (twice the job's longest layer)"),
     ("delete_timelapse", "Delete timelapse videos", bool, None, None, "empty the USB stick's /timelapse at each new job"),
     ("stick_max_age_days", "Delete print files after", int, 1, 365, "days on the USB stick (running job kept)"),
+    ("cold_room_c", "Cold room below", int, 0, 30, "C at the printer: slices get an enclosure soak and less cooling"),
+    ("camera_width", "Camera width", int, 320, 1920, "pixels for the page's printer camera; applies when the stream restarts"),
     ("centre_keepout_mm", "Plate centre keep-out", int, 0, 120, "mm radius refused when the print fits beside it; 0 = off"),
 ]
 _lock = threading.Lock()
@@ -95,54 +98,22 @@ def write_private(path, text, mode=0o600):
     os.replace(file.name, path)
 
 
-MAIL_FIELDS = ("smtp_host", "smtp_port", "from_address", "to_address", "smtp_user")
-
-
-def read_mail(path):
-    try:
-        with open(path, "rb") as file:
-            return tomllib.load(file).get("mail", {})
-    except FileNotFoundError:
-        return {}
-
-
-def save_mail(path, values):
-    with _lock:
-        mail = read_mail(path)
-        for key in MAIL_FIELDS:
-            if key in values:
-                mail[key] = values[key]
-        if values.get("smtp_password"):
-            mail["smtp_password"] = values["smtp_password"]
-        if not mail.get("smtp_user"):
-            mail.pop("smtp_user", None)
-        write_private(path, "[mail]\n" + "".join(f"{key} = {_toml(value)}\n" for key, value in mail.items()))
-
-
 def setup_values(section, values):
     keys = {
         "printer": ("printer_ip", "printer_serial", "access_code"),
         "phone": ("topic", "phone_alerts"),
-        "email": (*MAIL_FIELDS, "smtp_password", "email_alerts"),
         "camera": ("webcam_url",),
     }
     if section not in keys or not isinstance(values, dict) or set(values) - set(keys[section]):
         raise ValueError("Invalid settings section.")
     cleaned = {}
     for key, value in values.items():
-        if key in ("phone_alerts", "email_alerts"):
+        if key == "phone_alerts":
             if type(value) is not bool:
                 raise ValueError("Select whether alerts are enabled.")
-        elif key == "smtp_port":
-            try:
-                value = int(value)
-            except (ValueError, TypeError):
-                raise ValueError("Enter a valid SMTP port.") from None
-            if not 1 <= value <= 65535:
-                raise ValueError("Enter a valid SMTP port.")
         elif not isinstance(value, str) or len(value) > 512 or any(ord(c) < 32 for c in value):
             raise ValueError("Use a single line for each setting.")
-        elif key != "smtp_password":
+        else:
             value = value.strip()
         cleaned[key] = value
     if section == "printer":
@@ -157,12 +128,6 @@ def setup_values(section, values):
             cleaned.pop("access_code", None)
     if section == "phone" and cleaned.get("topic") and not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", cleaned["topic"]):
         raise ValueError("Use up to 64 letters, numbers, underscores or hyphens in the ntfy topic.")
-    if section == "email" and cleaned.get("email_alerts"):
-        if not all(cleaned.get(key) for key in MAIL_FIELDS[:-1]):
-            raise ValueError("Enter the SMTP host, port, sender and recipient.")
-        for key in ("from_address", "to_address"):
-            if not re.fullmatch(r"[^\s@,;<>]+@[^\s@,;<>]+", cleaned[key]):
-                raise ValueError("Enter one email address per field.")
     if section == "camera" and cleaned.get("webcam_url"):
         url = urlsplit(cleaned["webcam_url"])
         if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password or url.fragment:

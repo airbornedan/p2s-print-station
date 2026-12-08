@@ -12,7 +12,6 @@ except ImportError:  # Python < 3.11
 DEFAULTS = {
     "printer_ip": ("192.0.2.10", "P2S_IP"),
     "printer_serial": ("", "P2S_SERIAL"),
-    "email_alerts": (True, None),
     "access_code": ("", "P2S_ACCESS_CODE"),
     "bambu_studio_conf": ("~/.config/BambuStudio/BambuStudio.conf", None),
     "port": (8078, "PRINT_STATION_PORT"),
@@ -40,7 +39,6 @@ DEFAULTS = {
     "status_key": ("~/.ssh/printer_status", None),
     "mobile_enabled": (False, "PRINT_MOBILE_ENABLED"),
     "mobile_origin": ("https://print.example.com", "PRINT_MOBILE_ORIGIN"),
-    "mail_config": ("~/.config/print_station/mail.toml", None),
     "filament_overrides": ({}, None),   # {filament profile: {slicer key: value}}, applied on every slice
 }
 

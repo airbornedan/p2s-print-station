@@ -1,7 +1,8 @@
 """Slice one or more STLs into a .gcode.3mf with the station's slicer and profiles; stop on a slicer warning.
 
-    python3 slice.py part.stl [part2.stl ...] out.gcode.3mf --supports off|tree|slim|plate [--brim auto|outer|none]
-                     [--nozzle 0.4] [--quality "0.20mm Standard @BBL P2S"] [--filament "Generic PLA @BBL P2S"]
+    python3 slice.py part.stl[@N] [part2.stl[@N] ...] out.gcode.3mf --supports off|tree|slim|plate
+                     [--brim auto|outer|none] [--nozzle 0.4] [--quality "0.20mm Standard @BBL P2S"]
+                     [--filament "Generic PLA @BBL P2S" ...]
                      [--allow-warnings] [--place X,Y | --keep-position] [--allow-center] [--one-object]
                      [--cold auto|on|off]
 
@@ -22,13 +23,19 @@ together as one block (or stay put with --keep-position). An STL holding several
 refused (they could not be skipped one at a time) unless --one-object; a slice whose parts can't be
 skipped is refused.
 
+Multi-color: part.stl@N prints that STL with filament N (1, 2, ...; a part without @N uses filament 1). All
+the STLs then become one object with one part per STL, as Bambu Studio's "load as a single object with multiple
+parts", so they keep their layout and stacking. --filament, repeated, gives filament 1, 2, ... in order
+(missing ones repeat the last). A prime tower goes in a free plate corner. The object can only be skipped as a
+whole. start.py maps each filament to its AMS slot.
+
 Cold room (--cold auto, the default): when the room by the printer is below cold_room_c (siteconf, 18 C; read
 from the idle bed, see ambient.py) the print warms the enclosure first (bed held at its first-layer temperature
 for SOAK_MIN minutes before the start sequence goes on) and cools less: PETG part fan capped at 40%, off for the
 first 5 layers, bed +8 C (up to 80); PLA keeps its part fan but loses the auxiliary (chamber) fan and the
 part fan stays off for the first 2 layers. --cold on/off forces it.
 """
-import argparse, json, os, shutil, subprocess, sys, tempfile
+import argparse, json, os, re, shutil, subprocess, sys, tempfile
 
 import numpy as np
 
@@ -48,10 +55,11 @@ def main():
     ap.add_argument("--brim", default="auto", choices=("auto", "outer", "none"))
     ap.add_argument("--nozzle", default="0.4")
     ap.add_argument("--quality")
-    ap.add_argument("--filament")
+    ap.add_argument("--filament", action="append", default=[],
+                    help="filament profile; repeat for filament 1, 2, ... of a multi-color print")
     ap.add_argument("--allow-warnings", action="store_true")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
-                    help="override a process setting, e.g. --set sparse_infill_density=0%% (repeatable)")
+                    help="override a process or filament setting (filament: every filament), e.g. --set textured_plate_temp=60 (repeatable)")
     ap.add_argument("--keep-position", action="store_true",
                     help="slice the STL where it is (plate mm, origin front-left)")
     ap.add_argument("--place", metavar="X,Y", help="put the footprint's center at plate mm X,Y (origin front-left)")
@@ -63,17 +71,25 @@ def main():
     a = ap.parse_args()
     if len(a.files) < 2:
         ap.error("give at least one STL and the output file")
-    stls, a.out = a.files[:-1], a.files[-1]
+    a.out = a.files[-1]
+    stls, slots = part_filaments(a.files[:-1])
+    multi = any(slots)
+    if len(a.filament) > 1 and not multi:
+        sys.exit("several --filament: mark each part's filament with part.stl@N")
     meshes = [placement.load_tris(f) for f in stls]
     for f, tris in zip(stls, meshes):
         n = len(placement.pieces(tris))
-        if n > 1 and not a.one_object:
+        if n > 1 and not (a.one_object or multi):
             sys.exit("not sliced: %s holds %d separate pieces; give each part its own STL so a failed part can be "
                      "skipped (--one-object to slice it as one part)" % (f, n))
     suffix = "" if a.nozzle == "0.4" else " %s nozzle" % a.nozzle
     machine = "Bambu Lab P2S %s nozzle" % a.nozzle
     quality = a.quality or ("0.20mm Standard @BBL P2S" + suffix)
-    filament = a.filament or ("Generic PLA @BBL P2S" + suffix)
+    names = a.filament or ["Generic PLA @BBL P2S" + suffix]
+    if multi:
+        slots = [n or 1 for n in slots]
+        names += names[-1:] * (max(slots) - len(names))
+    filament = names[0]
     prof = flatten(machine, quality, filament)
     with open(os.path.join(prof, quality + ".json")) as f:
         proc = json.load(f)
@@ -83,36 +99,70 @@ def main():
                     support_on_build_plate_only="1" if a.supports == "plate" else "0")
         if a.supports == "slim":
             proc.update(support_style="tree_slim")
+    fil_set = {}
     for kv in a.set:
         k, _, v = kv.partition("=")
-        if k not in proc:
-            sys.exit("unknown process setting: %s" % k)
-        proc[k] = v
+        if k in proc:
+            proc[k] = v
+        else:
+            fil_set[k] = v   # a filament setting (e.g. textured_plate_temp), checked once the filaments load
     if a.brim == "outer":
         proc.update(brim_type="outer_only", brim_width="5")
     elif a.brim == "none":
         proc.update(brim_type="no_brim")
-    with open(os.path.join(prof, filament + ".json")) as f:
-        fil = json.load(f)
+    fils = []
+    for name in names[:max(slots) if multi else 1]:
+        with open(os.path.join(flatten(machine, quality, name), name + ".json")) as f:
+            fils.append(json.load(f))
+        if multi and not fils[-1].get("filament_colour"):
+            # Without a color the slicer can't group the filaments ("can not be placed in the right nozzle").
+            # Preview only: the print's colors come from the AMS slots start.py maps.
+            fils[-1]["filament_colour"] = [PREVIEW[(len(fils) - 1) % len(PREVIEW)]]
+    # Site defaults per filament profile (config.toml [filament_overrides."<profile>"]): filament keys go into
+    # that filament, process keys (filament 1's only, the process is shared) into the process; --set wins.
+    set_keys = {kv.partition("=")[0] for kv in a.set}
+    overrides = siteconf.get("filament_overrides") or {}
+    for i, (name, fil) in enumerate(zip(names, fils)):
+        applied = []
+        for k, v in (overrides.get(name) or {}).items():
+            if k in set_keys:
+                continue
+            target = fil if k in fil else proc if i == 0 and k in proc else None
+            if target is None:
+                print("override ignored: %s (%s)" % (k, name))
+                continue
+            cur = target.get(k)
+            target[k] = [str(v)] * len(cur) if isinstance(cur, list) else str(v)
+            applied.append("%s=%s" % (k, v))
+        if applied:
+            print("filament %d overrides (config): %s" % (i + 1, ", ".join(applied)))
+    for k, v in fil_set.items():
+        if k not in fils[0]:
+            sys.exit("unknown process or filament setting: %s" % k)
+        for fil in fils:
+            fil[k] = [v] if isinstance(fil.get(k), list) else v
     with open(os.path.join(prof, machine + ".json")) as f:
         mach = json.load(f)
     cold, why = cold_mode(a.cold)
     print(why)
     if cold:
-        print(make_cold(fil, mach))
+        print(make_cold(fils[0], mach))
+        for fil in fils[1:]:
+            make_cold(fil, dict(mach))   # the enclosure soak goes into the machine start G-code once
     radius = siteconf.get("centre_keepout_mm") or 0
     state = siteconf.path("state_dir")
     with tempfile.TemporaryDirectory() as tmp:
         pj, out = os.path.join(tmp, "process.json"), os.path.join(tmp, "out.gcode.3mf")
-        fj, mj = os.path.join(tmp, filament + ".json"), os.path.join(tmp, machine + ".json")
-        for path, data in ((fj, fil), (mj, mach)):
+        fjs, mj = [os.path.join(tmp, "filament%d.json" % (i + 1)) for i in range(len(fils))], os.path.join(tmp, machine + ".json")
+        for path, data in list(zip(fjs, fils)) + [(mj, mach)]:
             with open(path, "w") as f:
                 json.dump(data, f)
         models, arrange, next_spot = [os.path.abspath(f) for f in stls], "1", None
+        block = np.concatenate(meshes)
+        footprint = placement.bbox(block)
         if a.keep_position:
             arrange = "0"
         else:
-            block = np.concatenate(meshes)
             if a.place:
                 x, _, y = a.place.partition(",")
                 spot = (float(x), float(y))
@@ -124,22 +174,36 @@ def main():
                 if not placement.on_plate([x0 + dx, y0 + dy, x1 + dx, y1 + dy]):
                     sys.exit("parts run off the plate at %g,%g" % spot)
                 models, arrange = [], "0"
+                footprint = [x0 + dx, y0 + dy, x1 + dx, y1 + dy]
                 for i, (f, tris) in enumerate(zip(stls, meshes)):
                     d = os.path.join(tmp, "p%d" % i)   # own folder: the file name is the part's name
                     os.mkdir(d)
                     models.append(os.path.join(d, os.path.basename(f)))
-                    placement.write_stl(models[-1], placement.shift(tris, dx, dy))
-            elif len(stls) > 1:
+                    # Parts of one multi-color object keep their heights; separate objects each sit on the plate.
+                    moved = placement.shift(tris, dx, dy)
+                    if multi:
+                        moved[:, :, 2] = tris[:, :, 2] - block[:, :, 2].min()
+                    placement.write_stl(models[-1], moved)
+            elif len(stls) > 1 or multi:
                 sys.exit("parts too big as a block to keep off the plate center; lay them out and use --keep-position")
             else:
                 print("too big to keep off the plate center; the slicer arranges it")
+        cmd = [siteconf.path("appimage"), "--slice", "0", "--arrange", arrange, "--orient", "0",
+               "--load-settings", "%s;%s" % (mj, pj), "--load-filaments", ";".join(fjs), "--export-3mf", out]
+        if multi:
+            tower = placement.tower_spot(footprint, radius)
+            if tower is None:
+                sys.exit("no free plate corner for the prime tower; make the layout smaller")
+            proc.update(wipe_tower_x=[str(tower[0])], wipe_tower_y=[str(tower[1])])
+            asm = os.path.join(tmp, "assemble.json")
+            with open(asm, "w") as f:
+                json.dump(assemble_list(models, slots, os.path.basename(a.out)), f)
+            cmd += ["--load-assemble-list", asm]
+        else:
+            cmd += models
         with open(pj, "w") as f:
             json.dump(proc, f)
-        r = subprocess.run([siteconf.path("appimage"), "--slice", "0", "--arrange", arrange, "--orient", "0",
-                            "--load-settings", "%s;%s" % (mj, pj),
-                            "--load-filaments", fj,
-                            "--export-3mf", out] + models,
-                           capture_output=True, text=True, timeout=600, cwd=tmp)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=tmp)
         warns, err = slicecheck.read_result(os.path.join(tmp, "result.json"))
         if err or not os.path.isfile(out):
             sys.exit("slice failed: %s %s" % (err or "", (r.stderr or r.stdout).strip()[-300:]))
@@ -147,6 +211,11 @@ def main():
             plate = json.load(f)["sliced_plates"][0]
         grams = sum(x.get("total_used_g", 0) for x in plate.get("filaments", []))
         print("%.1f g, %d min, supports %s" % (grams, round(plate.get("total_predication", 0) / 60), a.supports))
+        if multi:
+            used = {int(x.get("id", 0)): x.get("total_used_g", 0) for x in plate.get("filaments", [])}
+            for i, name in enumerate(names[:len(fils)], 1):
+                parts_on = [os.path.basename(f) for f, n in zip(stls, slots) if n == i]
+                print("filament %d (%s): %.1f g: %s" % (i, name, used.get(i, 0), ", ".join(parts_on) or "unused"))
         for w in warns:
             print("SLICER WARNING:", w)
         if warns and not a.allow_warnings:
@@ -155,11 +224,16 @@ def main():
         if b:
             print("on the plate: x %.0f-%.0f, y %.0f-%.0f mm (brim included; origin front-left)" % (b[0], b[2], b[1], b[3]))
         found = parts.read_parts(out) or []
-        if len(stls) > 1:
+        if multi:
+            names = placement.sliced_names(out)
+            if len([n for n in names if n != "wipe_tower"]) != 1:
+                sys.exit("not written: expected one multi-color object, found %s" % (names or "none"))
+            print("one object, %d parts (skippable only as a whole)" % len(stls))
+        elif len(stls) > 1:
             if len(found) != len(stls):
                 sys.exit("not written: %d parts but %d skippable objects in the slice" % (len(stls), len(found)))
             print("skippable parts:", ", ".join(p["name"] for p in found))
-        objs = placement.sliced_objects(out) if len(stls) > 1 else [b]
+        objs = placement.sliced_objects(out) if len(stls) > 1 else [b]   # multi-color: object and prime tower
         pad = 0 if a.brim == "none" or len(stls) == 1 else 5   # object boxes leave out a brim
         centre = any(placement.centre_problem([o[0] - pad, o[1] - pad, o[2] + pad, o[3] + pad],
                                               placement.PLATE, radius) for o in objs if o)
@@ -172,6 +246,27 @@ def main():
         print("wrote", a.out)
 
 
+def part_filaments(args):
+    """(stl paths, filament numbers): part.stl@N gives N, a bare part.stl None."""
+    stls, slots = [], []
+    for arg in args:
+        m = re.fullmatch(r"(.+\.stl)@(\d+)", arg, re.I)
+        if m and int(m.group(2)) < 1:
+            sys.exit("filament numbers start at 1: %s" % arg)
+        stls.append(m.group(1) if m else arg)
+        slots.append(int(m.group(2)) if m else None)
+    return stls, slots
+
+
+def assemble_list(models, slots, name):
+    """Bambu Studio --load-assemble-list: the models as parts of one object (a shared assemble_index above 0;
+    0 means "don't merge"), each on its filament, kept where they are."""
+    return {"plates": [{"plate_name": name, "need_arrange": False, "objects": [
+        {"path": m, "count": 1, "filaments": [n], "assemble_index": [1], "pos_x": [0], "pos_y": [0], "pos_z": [0]}
+        for m, n in zip(models, slots)]}]}
+
+
+PREVIEW = ["#2E8B57", "#C0C0C0", "#202020", "#B22222", "#F0E68C", "#4682B4", "#8B4513", "#FFFFFF"]
 SOAK_MIN = 10
 BED_LINE = "M140 S[bed_temperature_initial_layer_single] ; heat heatbed first\n"
 

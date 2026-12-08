@@ -40,11 +40,16 @@ The plate's center wears first: after repeated prints there, parts can come loos
 
 **Multi-part plates must be skippable.** Give `slice.py` one STL per part: each becomes its own labelled object, so a part that fails mid-print can be skipped (printer panel or the station). `slice.py` refuses an STL holding several separate pieces (`--one-object` overrides) and a multi-part slice without one skippable object per part. The center check covers each part.
 
+## Multi-color
+
+`slice.py ground.stl@1 tracks.stl@2 ties.stl@3 out.gcode.3mf --supports off` makes one object with one part per STL, each on its filament, as Bambu Studio's "load as a single object with multiple parts": parts keep their layout and heights. A part without `@N` uses filament 1. `--filament`, repeated, sets filament 1, 2, ... (missing ones repeat the last). A prime tower goes in a free plate corner. The object can be skipped only as a whole, and an STL may hold several pieces (e.g. all the ties). Then `start.py out.gcode.3mf 2,0,3 --local out.gcode.3mf` loads filament 1 from AMS slot 2, filament 2 from slot 0, filament 3 from slot 3.
+
 ## Scripts
 
 - `render.py part.gcode.3mf out.png "#68724D"`: preview image.
 - `upload.py part.gcode.3mf`: copy to the USB stick.
-- `start.py <name.gcode.3mf> <ams_slot 0-3> [url] [--vibration]`: start a file on the stick; vibration calibration only with `--vibration`.
+- `start.py <name.gcode.3mf> <ams_slot 0-3 | slot,slot,...> [url] [--local file] [--vibration] [--side N] [--any-side]`: start a file on the stick; a comma list gives each filament's slot (multi-color); vibration calibration only with `--vibration`. Plate side: `--side N`, else it homes, lowers the bed 30 mm and counts the dots (about 75 s); refuses sides 2 and 5 unless `--any-side`, and a side it can't read.
+- `plateside.py [frame.jpg | --read]`: plate side on the bed (red-centered dots on the front-left edge, counted from a camera frame); `--read` first moves the bed to the reading height.
 - `status.py`, `hms.py`: state, temperatures, AMS, errors.
 - `control.py {stop|pause|resume|light_on|light_off|silent|standard|sport|ludicrous}`: speed names set the print speed level.
 - `cam.py {snap out.jpg | clip <secs> out.mp4}`
@@ -53,7 +58,7 @@ The plate's center wears first: after repeated prints there, parts can come loos
 - Purge-chute offset: +0.5 (X55.6; stock X55.1), checked good 29 November 2026. The calibration file labeled "+1.5" is really +2.5 (X57.6).
 - `gcodecheck.py part.gcode.3mf`: checks the start G-code has the AMS load, bed leveling and nozzle heat (an incomplete machine profile drops them). The station and `start.py --local` refuse a file that fails.
 - `estimate.py parts.toml`: sliced filament estimates and a print-requirements table for a project (format in the docstring). Stops on a slicer warning unless the job has `allow_warnings = true`.
-- `slice.py part.stl [part2.stl ...] out.gcode.3mf --supports off|tree|plate [--set key=value ...]`: slices with the station's profiles; `--supports` is required; `--set` overrides a process setting (e.g. `wall_loops=6`). Never `sparse_infill_density=0%`: the slicer then drops solid top and bottom layers too, leaving open ends; use 10% or more. Writes nothing on a slicer warning (e.g. "floating cantilever") unless `--allow-warnings`. Placement: see "Plate center"; `--keep-position` slices the STL where it is (plate mm).
+- `slice.py part.stl[@N] [part2.stl[@N] ...] out.gcode.3mf --supports off|tree|plate [--set key=value ...]`: slices with the station's profiles; `--supports` is required; `--set` overrides a process or filament setting (e.g. `wall_loops=6`, `textured_plate_temp=60`); config.toml `[filament_overrides."<profile>"]` applies to every slice with that filament, `--set` wins. Never `sparse_infill_density=0%`: the slicer then drops solid top and bottom layers too, leaving open ends; use 10% or more. Writes nothing on a slicer warning (e.g. "floating cantilever") unless `--allow-warnings`. Placement: see "Plate center"; `--keep-position` slices the STL where it is (plate mm).
 - Cold room (`slice.py --cold auto|on|off`, default auto): below `cold_room_c` (18 C), read from the idle bed (`ambient.py`; unknown while the bed is warm), the print holds the bed at temperature for a 10 min enclosure soak before starting and cools less (PETG: part fan 15-40%, off for 5 layers, bed +8 C; PLA: auxiliary fan off, part fan off for 2 layers).
 - `slicecheck.py part.gcode.3mf`: the slicer's warnings for an already-sliced file (re-slices its model).
 
