@@ -99,6 +99,10 @@ def main():
                     support_on_build_plate_only="1" if a.supports == "plate" else "0")
         if a.supports == "slim":
             proc.update(support_style="tree_slim")
+    if a.brim == "outer":
+        proc.update(brim_type="outer_only", brim_width="5")   # before --set, so --set brim_width wins
+    elif a.brim == "none":
+        proc.update(brim_type="no_brim")
     fil_set = {}
     for kv in a.set:
         k, _, v = kv.partition("=")
@@ -106,10 +110,6 @@ def main():
             proc[k] = v
         else:
             fil_set[k] = v   # a filament setting (e.g. textured_plate_temp), checked once the filaments load
-    if a.brim == "outer":
-        proc.update(brim_type="outer_only", brim_width="5")
-    elif a.brim == "none":
-        proc.update(brim_type="no_brim")
     fils = []
     for name in names[:max(slots) if multi else 1]:
         with open(os.path.join(flatten(machine, quality, name), name + ".json")) as f:
