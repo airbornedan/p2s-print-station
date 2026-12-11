@@ -188,7 +188,11 @@ class CameraTests(unittest.TestCase):
         self.assertFalse(hub.renew(a, 'attacker'))
         hub.release(a, 'phone-a')
         self.assertEqual(len(closed), 0)
-        now[0] = 21
+        now[0] = 21                                  # last lease expired: the reader lingers
+        time.sleep(.1)
+        self.assertEqual(len(closed), 0)
+        self.assertTrue(hub.health('bambu')['running'])
+        now[0] = 21 + CameraHub.LINGER + 1
         deadline = time.monotonic() + 2
         while not closed and time.monotonic() < deadline:
             time.sleep(.01)
@@ -213,7 +217,7 @@ class CameraTests(unittest.TestCase):
         self.assertFalse(hub.renew(key, 'viewer'))
         self.assertEqual(list(hub.frames(key, 'viewer')), [])
 
-    def test_reader_stops_after_three_failures_until_new_viewer(self):
+    def test_failed_camera_waits_for_viewer_and_cooldown(self):
         opens = []
         class Reader:
             def __init__(self):
@@ -223,23 +227,49 @@ class CameraTests(unittest.TestCase):
         hub = CameraHub({'bambu': Reader}, lambda: now[0])
         a = hub.acquire('a', 'bambu')
         self.addCleanup(hub.release, a, 'a')
-        deadline = time.monotonic() + 3
-        while hub.health('bambu')['state'] != 'stopped' and time.monotonic() < deadline:
-            now[0] += 1
-            hub.renew(a, 'a')
-            time.sleep(.05)
-        self.assertEqual(hub.health('bambu')['state'], 'stopped')
-        self.assertEqual(len(opens), CameraHub.GIVE_UP)
-        self.assertTrue(hub.renew(a, 'a'))          # renewing does not retry
-        time.sleep(.3)
-        self.assertEqual(len(opens), CameraHub.GIVE_UP)
-        self.assertEqual(list(hub.frames(a, 'a')), [])   # open streams end
-        b = hub.acquire('b', 'bambu')                # Reconnect / refresh
-        self.addCleanup(hub.release, b, 'b')
         deadline = time.monotonic() + 2
-        while len(opens) <= CameraHub.GIVE_UP and time.monotonic() < deadline:
-            time.sleep(.05)
-        self.assertGreater(len(opens), CameraHub.GIVE_UP)
+        while hub.health('bambu')['state'] != 'stopped' and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(hub.health('bambu')['state'], 'stopped')
+        self.assertEqual(hub.health('bambu')['retry_in'], CameraHub.COOLDOWN)
+        now[0] = 10
+        self.assertTrue(hub.renew(a, 'a'))           # renewing never reconnects
+        time.sleep(.1)
+        self.assertEqual(len(opens), 1)
+        self.assertEqual(list(hub.frames(a, 'a')), [])   # open streams end
+        b = hub.acquire('b', 'bambu')                # Reconnect inside the cooldown: refused
+        self.addCleanup(hub.release, b, 'b')
+        time.sleep(.1)
+        self.assertEqual(len(opens), 1)
+        self.assertEqual(hub.health('bambu')['retry_in'], CameraHub.COOLDOWN - 10)
+        now[0] = CameraHub.COOLDOWN                  # after the cooldown a Reconnect tries again
+        c = hub.acquire('c', 'bambu')
+        self.addCleanup(hub.release, c, 'c')
+        deadline = time.monotonic() + 2
+        while len(opens) < 2 and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(len(opens), 2)
+
+    def test_new_viewer_joins_lingering_reader(self):
+        opens = []
+        class Reader:
+            def __init__(self): opens.append(1)
+            def read(self):
+                time.sleep(.01)
+                return b'\xff\xd8image\xff\xd9'
+            def close(self): pass
+        now = [0]
+        hub = CameraHub({'bambu': Reader}, lambda: now[0])
+        a = hub.acquire('a', 'bambu')
+        time.sleep(.05)
+        hub.release(a, 'a')
+        now[0] = 30                                   # inside both the linger and the cooldown
+        time.sleep(.05)
+        b = hub.acquire('b', 'bambu')
+        self.addCleanup(hub.release, b, 'b')
+        time.sleep(.05)
+        self.assertEqual(len(opens), 1)
+        self.assertEqual(hub.health('bambu')['state'], 'live')
 
     def test_snapshot_shares_reader_and_requires_new_frame(self):
         closed = threading.Event()
@@ -251,6 +281,7 @@ class CameraTests(unittest.TestCase):
                 return b'\xff\xd8fresh\xff\xd9'
             def close(self): closed.set()
         hub = CameraHub({'bambu': Reader})
+        hub.LINGER = 0
         key = hub.acquire('viewer', 'bambu')
         try:
             with tempfile.TemporaryDirectory() as tmp:
@@ -292,6 +323,7 @@ class CameraTests(unittest.TestCase):
                 return None
             def close(self): closed.set()
         hub = CameraHub({'bambu': Reader}, lambda: now[0])
+        hub.FIRST_FRAME = 15     # inside the viewer lease, which this fake clock does not renew
         key = hub.acquire('viewer', 'bambu')
         try:
             self.assertTrue(closed.wait(2))

@@ -104,17 +104,25 @@ class WebcamReader:
 
 
 class CameraHub:
+    """One reader per camera, shared by every viewer.
+
+    The printer camera copes badly with many connections (each failed or dropped one lingers on the
+    printer), so a camera connects at most once per COOLDOWN seconds, whoever asks, and never
+    reconnects by itself: after a failure or a drop it stays stopped until a viewer asks again.
+    It stays connected LINGER seconds after the last viewer leaves, so reloads reuse it."""
     TTL = 20
-    MAX_VIEW = 600      # a viewer's stream ends after 10 minutes: long sessions are unattended and may wedge the printer camera
-    GIVE_UP = 3         # failed connects in a row before the reader stops; a viewer's Reconnect starts it again
-    FIRST_FRAME = 15    # seconds to wait for the first frame (the printer camera takes about 7 s to start)
-    STALL = 5           # seconds without a frame, once streaming, before reconnecting
+    MAX_VIEW = 600      # a viewer's stream ends after 10 minutes; Reconnect rejoins the open stream
+    FIRST_FRAME = 60    # seconds to wait for the first frame (the printer camera can take nearly a minute)
+    STALL = 15          # seconds without a frame, once streaming, before giving up
+    COOLDOWN = 60       # seconds between connect attempts to one camera
+    LINGER = 120        # seconds a reader stays connected after its last viewer leaves
 
     def __init__(self, factories, clock=time.monotonic):
         self.factories, self.clock = factories, clock
         self.cond = threading.Condition(threading.RLock())
         self.leases = {}
-        self.sources = {name: dict(frame=None, at=None, seq=0, running=False, error=None, stopped=False)
+        self.sources = {name: dict(frame=None, at=None, seq=0, running=False, error=None,
+                                   attempt=None, linger_until=None)
                         for name in factories}
 
     def _prune(self):
@@ -134,15 +142,21 @@ class CameraHub:
             key = secrets.token_urlsafe(24)
             now = self.clock()
             self.leases[key] = dict(owner=owner, source=source, until=now + self.TTL, started=now)
-            self.sources[source]['stopped'] = False   # a new viewer (Reconnect, refresh) tries again
             self._ensure(source)
             return key
 
+    def _retry_in(self, state):
+        if state['attempt'] is None:
+            return 0
+        return max(0, self.COOLDOWN - (self.clock() - state['attempt']))
+
     def _ensure(self, source):
+        """Start the reader unless it is running or the camera was tried less than COOLDOWN ago."""
         state = self.sources[source]
-        if not state['running'] and not state['stopped']:
-            state['running'] = True
-            threading.Thread(target=self._run, args=(source,), daemon=True).start()
+        if state['running'] or self._retry_in(state) > 0:
+            return
+        state.update(running=True, error=None, attempt=self.clock(), linger_until=None)
+        threading.Thread(target=self._run, args=(source,), daemon=True).start()
 
     def renew(self, key, owner):
         with self.cond:
@@ -151,7 +165,6 @@ class CameraHub:
             if not lease or lease['owner'] != owner:
                 return False
             lease['until'] = self.clock() + self.TTL
-            self._ensure(lease['source'])
             return True
 
     def release(self, key, owner):
@@ -170,69 +183,60 @@ class CameraHub:
     def _wanted(self, source):
         with self.cond:
             self._prune()
-            return any(v['source'] == source for v in self.leases.values())
+            state = self.sources[source]
+            if any(v['source'] == source for v in self.leases.values()):
+                state['linger_until'] = None
+                return True
+            if state['linger_until'] is None:
+                state['linger_until'] = self.clock() + self.LINGER
+            return self.clock() < state['linger_until']
 
     def health(self, source):
         with self.cond:
             s = self.sources[source]
             age = None if s['at'] is None else max(0, self.clock() - s['at'])
-            return dict(running=s['running'], frame_age_seconds=age,
+            return dict(running=s['running'], frame_age_seconds=age, retry_in=round(self._retry_in(s)),
                         state='live' if s['running'] and age is not None and age < 5 else
-                        'stopped' if s['stopped'] else
-                        'unavailable' if s['error'] else 'connecting' if s['running'] else 'off')
+                        'connecting' if s['running'] else
+                        'stopped' if s['error'] else 'off')
 
     def _run(self, source):
         state = self.sources[source]
-        delay, failures = 1, 0
+        reader = None
         try:
+            reader = self.factories[source]()
+            buf = b''
+            skip = getattr(reader, 'skip_frames', 0)
+            last = self.clock()
+            limit = self.FIRST_FRAME
             while self._wanted(source):
-                reader = None
-                try:
-                    reader = self.factories[source]()
-                    buf = b''
-                    skip = getattr(reader, 'skip_frames', 0)
-                    last = self.clock()
-                    limit = self.FIRST_FRAME
-                    while self._wanted(source):
-                        chunk = reader.read()
-                        if chunk:
-                            frames, buf = split_jpegs(buf + chunk)
-                            if skip:
-                                dropped = min(skip, len(frames))
-                                frames, skip = frames[dropped:], skip - dropped
-                                if dropped:
-                                    last = self.clock()
-                            if frames:
-                                last = self.clock()
-                                limit = self.STALL
-                                delay, failures = 1, 0
-                                with self.cond:
-                                    state.update(frame=frames[-1], at=last, seq=state['seq'] + 1, error=None)
-                                    self.cond.notify_all()
-                        if self.clock() - last > limit:
-                            raise TimeoutError('No fresh camera frames')
-                except Exception as exc:
-                    failures += 1
-                    with self.cond:
-                        state['error'] = type(exc).__name__
-                        self.cond.notify_all()
-                finally:
-                    if reader:
-                        reader.close()
-                if failures >= self.GIVE_UP:
-                    with self.cond:
-                        state['stopped'] = True
-                    break
-                end = self.clock() + delay
-                while self._wanted(source) and self.clock() < end:
-                    time.sleep(0.2)
-                delay = min(15, delay * 2)
-        finally:
+                chunk = reader.read()
+                if chunk:
+                    frames, buf = split_jpegs(buf + chunk)
+                    if skip:
+                        dropped = min(skip, len(frames))
+                        frames, skip = frames[dropped:], skip - dropped
+                        if dropped:
+                            last = self.clock()
+                    if frames:
+                        last = self.clock()
+                        limit = self.STALL
+                        with self.cond:
+                            state.update(frame=frames[-1], at=last, seq=state['seq'] + 1, error=None)
+                            self.cond.notify_all()
+                if self.clock() - last > limit:
+                    raise TimeoutError('No fresh camera frames')
+        except Exception as exc:
             with self.cond:
-                state.update(running=False, frame=None, at=None)
-                # A lease may have arrived while the reader was closing.
-                if self._wanted(source):
-                    self._ensure(source)
+                state['error'] = type(exc).__name__
+        finally:
+            if reader:
+                try:
+                    reader.close()
+                except Exception:
+                    pass
+            with self.cond:
+                state.update(running=False, frame=None, at=None, linger_until=None)
                 self.cond.notify_all()
 
     def snapshot(self, path, timeout=12):
@@ -271,7 +275,7 @@ class CameraHub:
                         lease['until'] = self.clock() + self.TTL
                     s = self.sources[lease['source']]
                     self.cond.wait_for(lambda: s['seq'] != seen or key not in self.leases, timeout=3)
-                    if key not in self.leases or s['stopped']:
+                    if key not in self.leases or not s['running']:
                         return
                     fresh = s['frame'] is not None and self.clock() - s['at'] < 5 and s['seq'] != seen
                     seen = s['seq']

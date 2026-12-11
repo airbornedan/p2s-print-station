@@ -1,10 +1,10 @@
-"""One status-only MQTT observation, followed by a restricted snapshot upload."""
+"""The station's latest status, as a restricted snapshot upload."""
 import json
 from pathlib import Path
 import subprocess
 import sys
-import threading
 import time
+import urllib.request
 
 from schema import clean
 
@@ -12,48 +12,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "remote"))
 import printer_remote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "bambu"))
-import p2s
 import siteconf
 
 
 def observe():
-    # Nothing retained between runs: a progress update cannot freshen old AMS data.
-    values = {}
-    observed = ams_observed = None
-    lock = threading.Lock()
-    ready = threading.Event()
-
-    def receive(client, userdata, message):
-        nonlocal observed, ams_observed
-        try:
-            report = json.loads(message.payload).get("print", {})
-            with lock:
-                if "gcode_state" in report:
-                    # State and progress must come from the same report.
-                    for key in ("gcode_state", "mc_percent", "mc_remaining_time", "layer_num", "total_layer_num"):
-                        values[key] = report.get(key)
-                    observed = time.time()
-                if isinstance(report.get("ams", {}).get("ams"), list):
-                    values["ams"] = report["ams"]["ams"]
-                    ams_observed = time.time()
-                if observed and ams_observed:
-                    ready.set()
-        except (ValueError, TypeError, AttributeError):
-            pass
-
-    client = None
+    """Read the station's latest report (it holds the only printer connection); never connect here."""
+    values, observed, ams_observed = {}, None, None
     try:
-        client, serial = p2s.connect(receive)
-        client.loop_start()
-        p2s.request(client, serial, {"pushing": {"sequence_id": p2s.sequence_id(), "command": "pushall"}})
-        ready.wait(12)
+        url = "http://127.0.0.1:%d/api/snapshot" % siteconf.get("port")
+        with urllib.request.urlopen(url, timeout=10) as response:
+            snap = json.load(response)
+        if snap.get("connected"):
+            values = dict(snap.get("values") or {})
+            values["ams"] = snap.get("ams") or []
+            observed, ams_observed = snap.get("observed"), snap.get("ams_observed")
     except Exception:
         # No raw network exceptions or identifiers cross the public boundary.
         pass
-    finally:
-        if client:
-            client.disconnect()
-            client.loop_stop()
     slots = []
     for unit in values.get("ams", []):
         for tray in unit.get("tray", []):

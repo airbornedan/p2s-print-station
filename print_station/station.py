@@ -93,9 +93,23 @@ threading.Thread(target=_job_alert_ticker, daemon=True).start()
 _mobile_status = StatusCache()
 
 
+_replies = {}   # sequence_id -> (event, reply dict) for commands awaiting the printer's answer
+
+
+def _deliver_reply(d):
+    for sect in ("print", "system"):
+        s = d.get(sect) or {}
+        waiter = _replies.get(str(s.get("sequence_id"))) if "result" in s else None
+        if waiter:
+            waiter[1].update({"command": s.get("command"), "result": s.get("result")})
+            waiter[0].set()
+
+
 def _on_message(c, u, m):
     try:
-        p = json.loads(m.payload).get("print", {})
+        d = json.loads(m.payload)
+        _deliver_reply(d)
+        p = d.get("print", {})
     except Exception:
         return
     if not p:
@@ -121,10 +135,12 @@ def _set_link(up):
 def _mqtt_loop():
     """Stay connected and subscribed. Ask for reports only during a job or when a viewer wants fresh
     data (LinkPolicy); reconnect if a job's reports stop, on a dropped link, or on request (new LAN code)."""
+    delay = 5   # failed connects back off 5, 10, 20, then 60 s: each attempt is one more TLS session on the printer
     while True:
         c = None
         try:
             c, sn = p2s.connect(_on_message, on_up=lambda: _set_link(True), on_down=lambda: _set_link(False))
+            delay = 5
             c.loop_start()
             _conn.update(c=c, sn=sn)
             _set_link(True)
@@ -148,7 +164,8 @@ def _mqtt_loop():
             _mobile_status.connection(False)
             with _lock:
                 _state["connected"], _state["error"] = False, str(e)
-            time.sleep(5)  # access code may have changed on a mode switch; retry
+            time.sleep(delay)  # access code may have changed on a mode switch; retry
+            delay = 60 if delay >= 20 else delay * 2
         finally:
             _mobile_status.connection(False)
             try:
@@ -159,25 +176,21 @@ def _mqtt_loop():
 
 
 def _send_command(payload, wait=5):
-    """Publish one command on a short-lived connection; return the printer's reply to it ({} if none)."""
+    """Publish one command on the station's live connection; return the printer's reply ({} if none).
+    No second connection: the printer copes badly with many."""
+    c, sn = _conn["c"], _conn["sn"]
+    if not c:
+        return {}
     reply = {}
     done = threading.Event()
     seq = p2s.sequence_id()
     next(iter(payload.values()))["sequence_id"] = seq
-
-    def on_msg(c, u, m):
-        d = json.loads(m.payload)
-        for sect in ("print", "system"):
-            s = d.get(sect, {})
-            if s.get("sequence_id") == seq and "result" in s:   # the reply to this command, not any other
-                reply.update({"command": s.get("command"), "result": s.get("result")})
-                done.set()
-
-    c, sn = p2s.connect(on_msg)
-    c.loop_start()
-    p2s.request(c, sn, payload)
-    done.wait(wait)
-    c.loop_stop(); c.disconnect()
+    _replies[seq] = (done, reply)
+    try:
+        p2s.request(c, sn, payload)
+        done.wait(wait)
+    finally:
+        _replies.pop(seq, None)
     return reply
 
 
@@ -194,6 +207,8 @@ def _control(cmd):
     }
     if cmd not in payloads:
         return False, {"error": "unknown command"}
+    if not (_conn["c"] and _state["connected"]):
+        return False, {"error": "printer not connected; the station is still trying"}
     reply = _send_command(payloads[cmd])
     if not reply:
         return False, {"error": "no acknowledgement (printer may be in cloud mode; control needs LAN + Developer)"}
@@ -319,6 +334,19 @@ def cam_mjpeg():
     return Response(gen, mimetype="multipart/x-mixed-replace; boundary=frame")
 
 
+@app.get("/api/snapshot")
+def api_snapshot():
+    """Raw job and AMS fields with their observation times, for the droplet's JSON status (LAN only:
+    not in REMOTE_OK). The publisher reads this instead of opening its own printer connection."""
+    keys = ("gcode_state", "mc_percent", "mc_remaining_time", "layer_num", "total_layer_num")
+    with _lock:
+        p = _state["print"]
+        live = _state["connected"]
+        return jsonify({"connected": live, "values": {k: p.get(k) for k in keys},
+                        "ams": (p.get("ams") or {}).get("ams") or [],
+                        "observed": _state["updated"] or None, "ams_observed": _state["ams_updated"] or None})
+
+
 @app.get("/api/camera-health")
 def api_camera_health():
     return jsonify({src: _cameras.health(src) for src in ("bambu", "webcam")})
@@ -389,20 +417,20 @@ def api_speed(lvl):
 
 
 def _set_speed(lvl):
-    got = {}
-
-    def on_msg(c, u, m):
-        p = json.loads(m.payload).get("print", {})
-        if "spd_lvl" in p:
-            got["spd_lvl"] = p["spd_lvl"]
-    c, sn = p2s.connect(on_msg)
-    c.loop_start()
-    p2s.request(c, sn, {"print": {"sequence_id": "1", "command": "print_speed", "param": str(lvl)}})
-    time.sleep(1.5)
-    p2s.request(c, sn, {"pushing": {"sequence_id": "2", "command": "pushall"}})
-    time.sleep(2)
-    c.loop_stop(); c.disconnect()
-    return got.get("spd_lvl") == lvl, got.get("spd_lvl")
+    """Set the level on the live connection, then confirm it from a fresh report."""
+    if not _conn["c"]:
+        return False, None
+    _send_command({"print": {"command": "print_speed", "param": str(lvl)}}, wait=1.5)
+    asked = time.time()
+    p2s.request(_conn["c"], _conn["sn"], {"pushing": {"sequence_id": "0", "command": "pushall"}})
+    deadline = asked + 3
+    while time.time() < deadline:
+        with _lock:
+            spd, fresh = _state["print"].get("spd_lvl"), _state["updated"] > asked
+        if fresh and spd == lvl:
+            break
+        time.sleep(0.2)
+    return spd == lvl, spd
 
 
 @app.post("/api/control/<cmd>")
@@ -1019,9 +1047,11 @@ function setSrc(src,note){camSrc=src; try{localStorage.setItem('camsrc',src);}ca
   $('camlabel').textContent=note||camNames[src];}
 // Streams end after 10 minutes (the station enforces it too) and pause while the tab is hidden.
 const CAM_LIMIT=600000; let camTimer=null, camHidden=false, rcamOn=false, rcamTimer=null;
-function camPaused(off,again,why){off.style.display='flex';off.textContent=(why||'Camera paused after 10 minutes.')+' ';
-  const b=document.createElement('button');b.textContent='Reconnect camera';
-  b.addEventListener('click',e=>{e.stopPropagation();again();});off.appendChild(b);}
+function camPaused(off,again,why,retryIn){off.style.display='flex';off.textContent=(why||'Camera paused after 10 minutes.')+' ';
+  const b=document.createElement('button');
+  b.addEventListener('click',e=>{e.stopPropagation();again();});off.appendChild(b);camCooldown(b,retryIn||0);}
+// The station allows one camera connect a minute, whoever asks; the button waits it out.
+function camCooldown(b,left){const tick=()=>{b.disabled=left>0;b.textContent=left>0?`Reconnect in ${left} s`:'Reconnect camera';if(left--<=0)clearInterval(t);};const t=setInterval(tick,1000);tick();}
 function camPause(){camStop();$('camtoggle').textContent='Start';camPaused($('camoff'),camStart);}
 function camStart(){camOn=true;camHidden=false;clearTimeout(camTimer);camTimer=setTimeout(camPause,CAM_LIMIT);
   $('camoff').style.display='none';$('cam').style.display='block';
@@ -1036,13 +1066,16 @@ $('cam').addEventListener('error',()=>{if(!camOn||!$('cam').getAttribute('src'))
   $('camoff').textContent='Webcam unavailable or busy (another viewer).';});
 $('cam').addEventListener('load',()=>{if(camOn){$('camoff').style.display='none';$('cam').style.display='block';}});
 $('camtoggle').addEventListener('click',()=>camOn?camStop():camStart());
-// The station stops a camera after three failed connects; offer a manual reconnect instead of retrying.
-const NOT_RESPONDING='Camera not responding.';
+// A stopped camera gets a manual reconnect; one still starting gets a note (the printer camera can take a minute).
+const NOT_RESPONDING='Camera not responding.', STARTING='Starting camera (can take a minute)…';
+function camWait(off,h){if(h.state!=='live'&&h.frame_age_seconds===null){off.style.display='flex';off.textContent=STARTING;}}
 setInterval(async()=>{if(document.hidden||!(camOn||rcamOn))return;
   try{const h=await (await fetch('api/camera-health')).json();
     if(document.body.classList.contains('remote')){
-      if(rcamOn)['bambu','webcam'].forEach(src=>{if(h[src].state==='stopped'&&$('rcam-'+src).getAttribute('src')){$('rcam-'+src).src='';camPaused($('rcamoff-'+src),rcamStart,NOT_RESPONDING);}});
-    }else if(camOn&&h[camSrc].state==='stopped'){camStop();$('camtoggle').textContent='Start';camPaused($('camoff'),camStart,NOT_RESPONDING);}
+      if(rcamOn)['bambu','webcam'].forEach(src=>{if(!$('rcam-'+src).getAttribute('src'))return;
+        if(h[src].state==='stopped'){$('rcam-'+src).src='';camPaused($('rcamoff-'+src),rcamStart,NOT_RESPONDING,h[src].retry_in);}else camWait($('rcamoff-'+src),h[src]);});
+    }else if(camOn&&h[camSrc].state==='stopped'){camStop();$('camtoggle').textContent='Start';camPaused($('camoff'),camStart,NOT_RESPONDING,h[camSrc].retry_in);}
+    else if(camOn)camWait($('camoff'),h[camSrc]);
   }catch(e){}},5000);
 document.addEventListener('visibilitychange',()=>{
   if(document.body.classList.contains('remote'))return;
