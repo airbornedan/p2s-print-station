@@ -294,6 +294,30 @@ class CameraTests(unittest.TestCase):
             hub.release(key, 'viewer')
         self.assertTrue(closed.wait(2))
 
+    def test_frame_waits_out_cooldown_without_a_second_connect(self):
+        opens = []
+        class Reader:
+            def __init__(self):
+                opens.append(1)
+                if len(opens) == 1:
+                    raise OSError('printer busy')
+            def read(self):
+                time.sleep(.02)
+                return b'\xff\xd8ok\xff\xd9'
+            def close(self): pass
+        hub = CameraHub({'bambu': Reader})
+        hub.LINGER, hub.COOLDOWN = 0, .3
+        self.assertEqual(hub.frame(timeout=3), b'\xff\xd8ok\xff\xd9')
+        self.assertEqual(len(opens), 2)
+
+    def test_frame_times_out(self):
+        class Reader:
+            def __init__(self): raise OSError('no camera')
+        hub = CameraHub({'bambu': Reader})
+        hub.COOLDOWN = 10
+        with self.assertRaises(TimeoutError):
+            hub.frame(timeout=.5)
+
     def test_warmup_frames_skipped(self):
         class Reader:
             skip_frames = 2

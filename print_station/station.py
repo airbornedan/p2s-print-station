@@ -347,6 +347,16 @@ def api_snapshot():
                         "observed": _state["updated"] or None, "ams_observed": _state["ams_updated"] or None})
 
 
+@app.get("/api/camera-frame")
+def api_camera_frame():
+    """One fresh printer-camera JPEG from the shared reader, for tools/bambu/cam.py (LAN only: not in
+    REMOTE_OK). The printer camera takes one connection; a tool opening its own drops every viewer."""
+    try:
+        return Response(_cameras.frame(timeout=150), mimetype="image/jpeg")
+    except TimeoutError as e:
+        return jsonify(error=str(e)), 504
+
+
 @app.get("/api/camera-health")
 def api_camera_health():
     return jsonify({src: _cameras.health(src) for src in ("bambu", "webcam")})

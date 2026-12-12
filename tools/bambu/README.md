@@ -52,7 +52,7 @@ The plate's center wears first: after repeated prints there, parts can come loos
 - `plateside.py [frame.jpg | --read]`: plate side on the bed (red-centered dots on the front-left edge, counted from a camera frame); `--read` first moves the bed to the reading height.
 - `status.py`, `hms.py`: state, temperatures, AMS, errors.
 - `control.py {stop|pause|resume|light_on|light_off|silent|standard|sport|ludicrous}`: speed names set the print speed level.
-- `cam.py {snap out.jpg | clip <secs> out.mp4}`
+- `cam.py {snap out.jpg | clip <secs> out.mp4}`: `snap` takes a frame from the running station (`/api/camera-frame`), direct only when the station is down; `clip` connects directly.
 - `clear_and_check.py`: stop and clear an error.
 - `gcode.py <file.gcode> [--yes]`: send G-code lines (e.g. Bambu's purge-chute offset files); idle printer only; shows the lines without `--yes`; logs to `~/.local/share/print_station/gcode_sent.log`.
 - Purge-chute offset: +0.5 (X55.6; stock X55.1), checked good 29 November 2026. The calibration file labeled "+1.5" is really +2.5 (X57.6).
@@ -63,6 +63,8 @@ The plate's center wears first: after repeated prints there, parts can come loos
 - `slicecheck.py part.gcode.3mf`: the slicer's warnings for an already-sliced file (re-slices its model).
 
 ## Printer quirks
+
+- The camera takes one RTSP connection: a second one drops the first. Anything that reads the camera goes through the station's shared reader, or it cuts off every station viewer (who then waits out the 60 s reconnect cooldown).
 
 - Files on the stick are `ftp:///<name>`. `file:///sdcard/<name>` or a missing file fails with `print_error 83902466` and state FAILED.
 - FAILED persists after `clean_print_error` or `stop`; starting a new job clears it.

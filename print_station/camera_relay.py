@@ -241,21 +241,32 @@ class CameraHub:
 
     def snapshot(self, path, timeout=12):
         """Notification snapshots share the live reader; require a post-request frame."""
+        path.write_bytes(self.frame(timeout))
+
+    def frame(self, timeout=12):
+        """One printer frame taken after this call, from the shared reader (never a second connection).
+        Waits out a connect cooldown within timeout."""
         owner = "snapshot-" + secrets.token_hex(8)
         started = self.clock()
-        key = self.acquire(owner, 'bambu')
-        try:
-            with self.cond:
-                state = self.sources['bambu']
-                ready = self.cond.wait_for(
-                    lambda: state['frame'] is not None and state['at'] >= started,
-                    timeout=timeout)
-                if not ready:
-                    raise TimeoutError('No fresh printer image')
-                image = state['frame']
-            path.write_bytes(image)
-        finally:
-            self.release(key, owner)
+        deadline = started + timeout
+        state = self.sources['bambu']
+        fresh = lambda: state['frame'] is not None and state['at'] >= started  # noqa: E731
+        while True:
+            key = self.acquire(owner, 'bambu')   # starts the reader unless it runs or is cooling down
+            try:
+                with self.cond:
+                    # Wait for a frame, or for the reader to stop (failed, or never started: cooldown).
+                    left = deadline - self.clock()
+                    if state['running']:
+                        self.cond.wait_for(lambda: fresh() or not state['running'], timeout=max(0, left))
+                    if fresh():
+                        return state['frame']
+                    pause = min(deadline - self.clock(), self._retry_in(state) + 0.5)
+            finally:
+                self.release(key, owner)
+            if pause <= 0 and self.clock() >= deadline:
+                raise TimeoutError('No fresh printer image')
+            time.sleep(max(0, pause))
 
     def frames(self, key, owner, fps=1, valid=lambda: True, auto_renew=False):
         seen = -1
