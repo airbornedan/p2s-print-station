@@ -38,6 +38,8 @@ The LAN access code is a credential; never commit it. Read from `$P2S_ACCESS_COD
 
 The plate's center wears first: after repeated prints there, parts can come loose. `slice.py` places each part in a quadrant beside the center, the next quadrant each time (`~/.local/state/print_station/slice_spot`), and refuses a slice whose footprint, brim included, touches the 30 mm circle (`centre_keepout_mm`) when the part could fit beside it. `--place X,Y` picks the spot (plate mm, origin front-left); `--allow-center` overrides. Several STLs move together as one block, keeping their layout; `--keep-position` leaves them where they are. The print station's web page applies the same circle.
 
+**Plate wear map.** `start.py --local` adds each started print's first layer (parts, brims, supports, prime tower; not the purge line) to its plate side, on a 2 mm grid; PETG counts 2 uses, other filaments 1 (`platemap.py`, store `~/.local/state/print_station/platemap.db`). Side 5's worn center is seeded at 100 uses. `slice.py` then puts the part where the cells under it have the least use on `--side N` (default: the side of the last recorded print); the quadrant rotation breaks ties. The station's Plates tab shows each side's map. `platemap.py show | add <file> <side> | reset <side> | png <side> <out>`; `reset` after replacing a plate.
+
 **Multi-part plates must be skippable.** Give `slice.py` one STL per part: each becomes its own labelled object, so a part that fails mid-print can be skipped (printer panel or the station). `slice.py` refuses an STL holding several separate pieces (`--one-object` overrides) and a multi-part slice without one skippable object per part. The center check covers each part.
 
 ## Multi-color
@@ -49,6 +51,7 @@ The plate's center wears first: after repeated prints there, parts can come loos
 - `render.py part.gcode.3mf out.png "#68724D"`: preview image.
 - `upload.py part.gcode.3mf`: copy to the USB stick.
 - `start.py <name.gcode.3mf> <ams_slot 0-3 | slot,slot,...> [url] [--local file] [--vibration] [--side N] [--any-side]`: start a file on the stick; a comma list gives each filament's slot (multi-color); vibration calibration only with `--vibration`. Plate side: `--side N`, else it homes, lowers the bed 30 mm and counts the dots (about 75 s); refuses sides 2 and 5 unless `--any-side`, and a side it can't read.
+- `platemap.py show | add | reset | png`: plate wear map, see "Plate wear map".
 - `plateside.py [frame.jpg | --read]`: plate side on the bed (red-centered dots on the front-left edge, counted from a camera frame); `--read` first moves the bed to the reading height.
 - `status.py`, `hms.py`: state, temperatures, AMS, errors.
 - `control.py {stop|pause|resume|light_on|light_off|silent|standard|sport|ludicrous}`: speed names set the print speed level.

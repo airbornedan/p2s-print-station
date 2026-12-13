@@ -676,6 +676,30 @@ def api_settings_remote():
     return jsonify({"ok": True, **_settings_view()})
 
 
+# ---- plate wear map (tools/bambu/platemap.py; LAN only: not in REMOTE_OK) ----
+
+@app.get("/api/platemap")
+def platemap_summary():
+    import platemap, plateside
+    db = platemap.connect()
+    try:
+        return jsonify(sides=platemap.summary(db), no_print={str(k): v for k, v in plateside.NO_PRINT.items()})
+    finally:
+        db.close()
+
+
+@app.get("/api/platemap/<int:side>.png")
+def platemap_png(side):
+    import platemap
+    if not 1 <= side <= 6:
+        return jsonify(ok=False, error="plate sides are 1-6"), 404
+    db = platemap.connect()
+    try:
+        return Response(platemap.png(db, side), mimetype="image/png", headers={"Cache-Control": "no-store"})
+    finally:
+        db.close()
+
+
 @app.get("/")
 def index():
     if _is_remote():
@@ -717,6 +741,10 @@ main{max-width:1200px;margin:0 auto;padding:16px}
 .monitor .right{display:flex;flex-direction:column;gap:14px}
 @media(max-width:820px){.monitor{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+.platemaps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.platemaps figure{margin:0}.platemaps img{width:100%;image-rendering:pixelated;border-radius:6px;display:block}
+.platemaps figcaption{margin-top:6px}
+@media(max-width:750px){.platemaps{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .job{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
 .state{font-size:22px;font-weight:650}.state.RUNNING{color:var(--run)}.state.FAILED{color:var(--err)}
 .state.PAUSE{color:var(--warn)}
@@ -794,6 +822,7 @@ select,input[type=text]{width:100%;font:inherit;color:var(--fg);background:#1115
   <span class="dot" id="link"></span><h1>Print station</h1>
   <nav class="tabs">
     <button class="tab-btn on" data-tab="monitor">Monitor</button>
+    <button class="tab-btn lanonly" data-tab="plates">Plates</button>
     <button class="tab-btn lanonly" data-tab="settings">Settings</button>
   </nav>
   <span class="muted" id="linktxt"></span>
@@ -867,6 +896,14 @@ select,input[type=text]{width:100%;font:inherit;color:var(--fg);background:#1115
           <div class="slots" id="slots"></div>
         </div>
       </div>
+    </div>
+  </section>
+
+  <section class="panel hidden lanonly" id="panel-plates">
+    <div class="card">
+      <div class="muted" style="margin-bottom:10px">Plate wear: first layers on each 2 mm square, PETG counted twice. Back of the plate at the top, door at the bottom.</div>
+      <div class="platemaps" id="platemaps"></div>
+      <div class="muted" style="margin-top:10px">Dark: never used. Green, yellow, red: light, average, heavy use. After replacing a plate: <code>platemap.py reset N</code>.</div>
     </div>
   </section>
 
@@ -1097,9 +1134,20 @@ function showTab(name){
   document.querySelectorAll('.tab-btn').forEach(b=>b.classList.toggle('on',b.dataset.tab===name));
   document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('hidden',p.id!=='panel-'+name));
   if(name==='settings'){camStop();loadSettings();loadSetup();}
+  else if(name==='plates'){camStop();loadPlates();}
   else if(!document.body.classList.contains('remote')){stopPreview();camStart();}
 }
 document.querySelectorAll('.tab-btn').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));
+// plates tab: one wear map per plate side
+async function loadPlates(){
+  const box=$('platemaps');
+  try{
+    const r=await fetch('/api/platemap');
+    if(!r.ok) throw Error('Could not load the plate map.');
+    const d=await r.json(), t=Date.now();
+    box.innerHTML=d.sides.map(s=>`<figure><img src="/api/platemap/${s.side}.png?t=${t}" alt="side ${s.side} wear"><figcaption>Side ${s.side}${d.no_print[s.side]?' · do not print ('+d.no_print[s.side]+')':''}<br><span class="muted">${s.jobs} prints · ${s.used_pct}% of the plate used</span></figcaption></figure>`).join('');
+  }catch(e){box.textContent=e.message;}
+}
 // settings tab
 function setupProminence(configured){
   document.body.classList.toggle('needs-setup',!configured);

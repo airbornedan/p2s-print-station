@@ -3,15 +3,16 @@
     python3 slice.py part.stl[@N] [part2.stl[@N] ...] out.gcode.3mf --supports off|tree|slim|plate
                      [--brim auto|outer|none] [--nozzle 0.4] [--quality "0.20mm Standard @BBL P2S"]
                      [--filament "Generic PLA @BBL P2S" ...]
-                     [--allow-warnings] [--place X,Y | --keep-position] [--allow-center] [--one-object]
+                     [--allow-warnings] [--place X,Y | --keep-position] [--side N] [--allow-center] [--one-object]
                      [--cold auto|on|off]
 
 --supports is required: the choice is made on purpose, never by default. If the slicer warns (e.g. "floating
 cantilever ... enable support generation") no file is written and the exit status is 2, unless
 --allow-warnings. Prints grams, minutes and any warnings.
 
-Placement: the plate's center is worn and parts printed there can come loose, so by default the part goes
-to a quadrant beside it (the next quadrant each time). --place X,Y puts the footprint's center at plate
+Placement: by default the part goes where the plate wear map (platemap.py) shows the least use under it,
+for plate side --side N (default: the side of the last recorded print); with no map, or on an unused plate,
+it goes to a quadrant (the next quadrant each time), which also breaks ties. --place X,Y puts the footprint's center at plate
 mm X,Y (origin front-left); --keep-position slices the STL where it is. Only a part too big to keep off
 the center is left to the slicer's auto-arrange. A slice whose footprint (brim included) touches the
 center circle (centre_keepout_mm, 30 mm radius) when it could fit beside it is refused unless
@@ -63,6 +64,8 @@ def main():
     ap.add_argument("--keep-position", action="store_true",
                     help="slice the STL where it is (plate mm, origin front-left)")
     ap.add_argument("--place", metavar="X,Y", help="put the footprint's center at plate mm X,Y (origin front-left)")
+    ap.add_argument("--side", type=int, choices=range(1, 7), metavar="N",
+                    help="plate side to place for (wear map); default: the side of the last recorded print")
     ap.add_argument("--allow-center", action="store_true", help="allow a footprint on the worn plate center")
     ap.add_argument("--one-object", action="store_true",
                     help="allow an STL of several separate pieces (sliced as one part that can't be skipped)")
@@ -168,6 +171,7 @@ def main():
                 spot = (float(x), float(y))
             else:
                 spot, next_spot = placement.pick_spot(block, radius, placement.next_start(state))
+                spot = wear_spot(block, radius, spot, a.side) or spot
             if spot:
                 x0, y0, x1, y1 = placement.bbox(block)
                 dx, dy = spot[0] - (x0 + x1) / 2, spot[1] - (y0 + y1) / 2
@@ -244,6 +248,27 @@ def main():
             placement.save_start(state, next_spot)
         shutil.copyfile(out, a.out)
         print("wrote", a.out)
+
+
+def wear_spot(block, radius, prefer, side):
+    """Least-used spot for the part on a plate side (platemap.py); None if no prints are recorded or it fails."""
+    try:
+        import platemap
+        db = platemap.connect()
+        given = side
+        side = side or platemap.last_side(db)
+        if not side:
+            print("plate map: no prints recorded yet; quadrant placement")
+            return None
+        spot, wear = platemap.best_spot(block, platemap.counts(db, side), radius, placement.EDGE, prefer)
+        if spot is None:
+            return None
+        print("plate map: placed for side %d%s; %g uses under the part"
+              % (side, "" if given else " (last printed; pass --side N if the plate was swapped)", wear))
+        return spot
+    except Exception as exc:
+        print("plate map: skipped (%s)" % exc)
+        return None
 
 
 def part_filaments(args):

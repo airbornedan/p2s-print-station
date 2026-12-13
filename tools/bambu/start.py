@@ -6,6 +6,7 @@ Maps the model filament to the given AMS slot; for a multi-color print, a comma 
 filament 2's slot, ... (e.g. 2,0,3). Bed-level on; flow calibration off; vibration calibration only with --vibration.
 ams_mapping needs one entry per project filament (-1 = unused); with --local it is read from the
 file's slice_info, so a project with several filaments (model on filament 2 of 5) maps correctly.
+A started job with --local adds its first layer to the plate wear map (platemap.py).
 A file on the USB/SD card is addressed as ftp:///<name> (per OpenBambuAPI), NOT file:///sdcard/<name>."""
 import json, re, sys, time, zipfile
 
@@ -104,8 +105,23 @@ def main():
     c.loop_stop(); c.disconnect()
     print("ack:", acks[-1] if acks else "none")
     print("state:", states[-1] if states else "none")
+    if started:
+        record_wear(local, side, job)
     # Exit 0 only when the printer reports this job preparing or running (an old RUNNING/SUCCESS doesn't count).
     sys.exit(0 if started else 1)
+
+
+def record_wear(local, side, job):
+    """Add the job's first layer to the plate wear map (platemap.py); never stops a started print."""
+    if not local:
+        print("plate map: not recorded (no --local file)")
+        return
+    try:
+        import platemap
+        cells, w = platemap.record(local, side, job)
+        print("plate map: side %d, %d cells x%d" % (side, cells, w))
+    except Exception as exc:
+        print("plate map: not recorded (%s)" % exc)
 
 
 if __name__ == "__main__":
