@@ -59,19 +59,41 @@ def _ntfy_topic():
         return ""
 
 
+def _publish_notify_url(url, msg, pri):
+    """POST the alert as JSON (title, text, priority, sender) to your own notification service."""
+    body = json.dumps({"title": "Printer", "text": msg, "priority": pri, "sender": "print-station"}).encode()
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as response:
+        response.read()
+
+
+def _publish_alert(msg, pri):
+    """notify_url first when set; ntfy.sh if it is unset or fails. Raises if no route worked."""
+    url, topic = siteconf.get("notify_url"), _ntfy_topic()
+    if not url and not topic:
+        raise ValueError("Save your ntfy topic first.")
+    if url:
+        try:
+            return _publish_notify_url(url, msg, pri)
+        except Exception as e:
+            print("notify_url failed:", type(e).__name__, file=sys.stderr)
+            if not topic:
+                raise
+    _publish_ntfy(topic, msg, pri)
+
+
 def _ntfy(msg, pri=4):
-    """Phone alert through ntfy.sh; the topic lives in a private file (siteconf ntfy_topic_file)."""
+    """Phone alert: notify_url (siteconf) if set, else ntfy.sh with the topic from a private file (ntfy_topic_file)."""
     if not siteconf.get("phone_alerts"):
         return
-    topic = _ntfy_topic()
-    if not topic:
+    if not siteconf.get("notify_url") and not _ntfy_topic():
         return
 
     def send():
         try:
-            _publish_ntfy(topic, msg, pri)
+            _publish_alert(msg, pri)
         except Exception as e:
-            print("ntfy failed:", type(e).__name__, file=sys.stderr)
+            print("phone alert failed:", type(e).__name__, file=sys.stderr)
     threading.Thread(target=send, daemon=True).start()
 
 
@@ -627,10 +649,7 @@ def api_setup_test(section):
                 time.sleep(0.25)
             return jsonify(ok=False, error="No fresh printer report. Check the IP, serial and LAN access code."), 502
         if section == "phone":
-            topic = _ntfy_topic()
-            if not topic:
-                raise ValueError("Save your ntfy topic first.")
-            _publish_ntfy(topic, "Print Station test notification", 3)
+            _publish_alert("Print Station test notification", 3)
         else:
             return jsonify(ok=False, error="Unknown test."), 404
     except ValueError as exc:

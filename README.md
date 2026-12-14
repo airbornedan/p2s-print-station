@@ -43,6 +43,8 @@ After setup, use **Settings** to configure optional phone alerts or a second cam
 
 Every print, however it was started, alerts through [ntfy.sh](https://ntfy.sh): start, pause or run-out, printer error, no new layer for at least `stall_minutes` (20), finish. Install ntfy on your phone, subscribe to a long random topic on ntfy.sh, and enter that same topic under **Settings → Phone alerts**. Save and send a test notification. You can also put the topic directly in `~/.config/ntfy/topic` (`ntfy_topic_file`).
 
+To send alerts through your own notification service instead, set `notify_url` in `config.toml`: each alert is POSTed there as JSON (`title`, `text`, `priority`, `sender`), and goes to ntfy.sh if that fails.
+
 ## Remote monitoring (optional)
 
 Timed, password-protected `https://<server>/printer/` via reverse SSH tunnel. Remote can monitor, pause, resume, stop and skip parts.
@@ -70,7 +72,7 @@ printer-remote off
 From `print_station/`:
 
 ```
-python -m unittest test_link_policy test_gcodecheck test_slicecheck test_settings test_stick_cleanup test_plate_centre test_printer_stage mobile.test_mobile mobile.test_push
+python -m unittest test_link_policy test_gcodecheck test_slicecheck test_settings test_stick_cleanup test_plate_centre test_printer_stage test_alert_route mobile.test_mobile mobile.test_push
 (cd json_status && python -m unittest discover -p 'test_*.py')
 ```
 

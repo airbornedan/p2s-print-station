@@ -28,6 +28,7 @@ DEFAULTS = {
     "centre_keepout_mm": (30, None),
     "cold_room_c": (18, None),          # slice.py cold-room mode below this room temperature (C)
     "ntfy_topic_file": ("~/.config/ntfy/topic", None),   # phone alerts (ntfy.sh topic); missing file = off
+    "notify_url": ("", None),           # optional: POST alerts as JSON to your own service first; ntfy.sh is the fallback
     "stall_minutes": (20, None),
     "delete_timelapse": (True, None),   # empty the USB stick's /timelapse at each new job
     "stick_max_age_days": (5, None),    # delete print files older than this from the USB stick
