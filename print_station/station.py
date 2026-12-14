@@ -20,6 +20,7 @@ import siteconf  # noqa: E402
 from job_alerts import JobAlerts
 from purge_bin import PurgeBin
 from prime_check import PrimeCheck
+from filament import Inventory
 from status_cache import StatusCache
 from link_policy import LinkPolicy
 from camera_relay import CameraHub, FFmpegReader, MjpegReader, WebcamReader
@@ -167,6 +168,10 @@ def _on_message(c, u, m):
     _mobile_status.observe(p)
     _job_alerts.observe(p)
     _purge_bin.observe(p)
+    try:
+        _filament.observe(p)
+    except Exception as e:                  # never let the inventory disturb report handling
+        print("filament inventory failed:", e, file=sys.stderr)
     try:
         _prime_check.observe(p)
     except Exception as e:                  # never let the check disturb report handling
@@ -509,6 +514,19 @@ _stick_cleanup = StickCleanup(ftps.connect, _ftps_lock, options=lambda: {
     "timelapse": siteconf.get("delete_timelapse"), "max_age_days": int(siteconf.get("stick_max_age_days"))})
 
 
+def _fetch_job_file(name):
+    """The running job's print file, copied from the stick (for the filament inventory's grams)."""
+    dest = os.path.join(WORK, "filament_job.gcode.3mf")
+    os.makedirs(WORK, exist_ok=True)
+    with _ftps_lock:
+        ftps.download(name + ".gcode.3mf", dest, timeout=60)
+    return dest
+
+
+_filament = Inventory(os.path.join(siteconf.path("state_dir"), "filament.json"), _ntfy, _fetch_job_file,
+                      "http://127.0.0.1:%d/api/filament/assign?slot=%%d&spool=%%d" % int(siteconf.get("port")))
+
+
 def _job_key(p):
     return (p.get("task_id"), p.get("subtask_name"), plate_parts.plate_number(p.get("gcode_file")))
 
@@ -627,6 +645,57 @@ def _printer_configured():
 @app.get("/api/purge-bin")
 def api_purge_bin():
     return jsonify(_purge_bin.status())
+
+
+# ---- filament inventory (LAN only: not in REMOTE_OK) ----
+@app.get("/api/filament")
+def api_filament():
+    return jsonify(dict(_filament.status(), summary=_filament.summary()))
+
+
+@app.get("/api/filament/summary")
+def api_filament_summary():
+    """Plain sentence for Jarvis: ?material=PETG narrows it."""
+    return jsonify(text=_filament.summary(request.args.get("material")))
+
+
+@app.post("/api/filament/spools")
+def api_filament_add():
+    d = request.get_json(silent=True) or {}
+    try:
+        ids = _filament.add(str(d.get("brand", "")), str(d.get("material", "")), str(d.get("color", "")),
+                            float(d.get("grams", 1000)), int(d.get("count", 1)), d.get("tag"))
+    except (TypeError, ValueError) as e:
+        return jsonify(ok=False, error=str(e)), 400
+    return jsonify(ok=True, ids=ids)
+
+
+@app.post("/api/filament/spools/<int:sid>")
+def api_filament_update(sid):
+    d = request.get_json(silent=True) or {}
+    try:
+        s = _filament.update(sid, left_g=d.get("left_g"), gone=bool(d.get("gone")),
+                             brand=d.get("brand"), color=d.get("color"))
+    except (KeyError, TypeError, ValueError) as e:
+        return jsonify(ok=False, error=str(e)), 400
+    return jsonify(ok=True, spool=s)
+
+
+@app.post("/api/filament/assign")
+def api_filament_assign():
+    # JSON from the station page; the notices service presses from loopback with X-Via and query arguments.
+    via_notices = (request.headers.get("X-Via") == "notices" and request.remote_addr in ("127.0.0.1", "::1")
+                   and not _is_remote())
+    if not via_notices and not request.is_json:
+        return jsonify(ok=False, error="JSON required."), 400
+    d = request.get_json(silent=True) or request.args
+    try:
+        msg = _filament.assign(int(d.get("slot")), int(d.get("spool")))
+    except (TypeError, ValueError) as e:
+        return jsonify(ok=False, error=str(e)), 400
+    response = jsonify(ok=True, message=msg)
+    response.headers["X-Result"] = msg
+    return response
 
 
 @app.post("/api/purge-bin/emptied")
@@ -870,6 +939,9 @@ select,input[type=text]{width:100%;font:inherit;color:var(--fg);background:#1115
 .zoom img{width:100%;height:100%;object-fit:contain;display:block;cursor:zoom-out}
 .zoom .zbtns{position:absolute;top:12px;right:12px;display:flex;gap:8px}
  .needs-setup [data-tab="settings"]{background:var(--accent);color:#101923;font-weight:650}
+table.fil{width:100%;border-collapse:collapse;font-size:14px}table.fil th{text-align:left;color:var(--mut);font-weight:500}
+table.fil td,table.fil th{padding:5px 6px;border-bottom:1px solid var(--line)}table.fil input{width:70px}
+.filadd{display:grid;grid-template-columns:2fr 1fr 2fr 1fr 1fr auto;gap:8px;margin-top:14px}
 .setup-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:16px}
 .setup-grid h2{font-size:17px;margin:0 0 12px}
 .setup-grid form{display:grid;gap:9px}
@@ -887,6 +959,7 @@ select,input[type=text]{width:100%;font:inherit;color:var(--fg);background:#1115
   <nav class="tabs">
     <button class="tab-btn on" data-tab="monitor">Monitor</button>
     <button class="tab-btn lanonly" data-tab="plates">Plates</button>
+    <button class="tab-btn lanonly" data-tab="filament">Filament</button>
     <button class="tab-btn lanonly" data-tab="settings">Settings</button>
   </nav>
   <span class="muted" id="linktxt"></span>
@@ -968,6 +1041,23 @@ select,input[type=text]{width:100%;font:inherit;color:var(--fg);background:#1115
       <div class="muted" style="margin-bottom:10px">Plate wear: first layers on each 2 mm square, PETG counted twice. Back of the plate at the top, door at the bottom.</div>
       <div class="platemaps" id="platemaps"></div>
       <div class="muted" style="margin-top:10px">Dark: never used. Green, yellow, red: light, average, heavy use. After replacing a plate: <code>platemap.py reset N</code>.</div>
+    </div>
+  </section>
+
+  <section class="panel hidden lanonly" id="panel-filament">
+    <div class="card">
+      <div id="filsum" style="margin-bottom:12px"></div>
+      <div id="filslots" class="slots" style="margin-bottom:14px"></div>
+      <table class="fil"><thead><tr><th>Spool</th><th>Left</th><th>Where</th><th></th></tr></thead><tbody id="filspools"></tbody></table>
+      <form id="filadd" class="filadd">
+        <input type="text" name="brand" placeholder="Brand (Insignia)">
+        <select name="material"><option>PETG</option><option>PLA</option><option>ABS</option><option>ASA</option><option>TPU</option></select>
+        <input type="text" name="color" placeholder="Color (clear)">
+        <input type="text" name="grams" value="1000" title="grams of filament per spool">
+        <input type="text" name="count" value="1" title="how many spools">
+        <button type="submit">Add spools</button>
+      </form>
+      <div class="muted" id="filmsg" style="margin-top:8px">Grams left are estimates from each print's sliced grams. Weigh a spool (minus the empty spool) and use Set to correct it.</div>
     </div>
   </section>
 
@@ -1199,6 +1289,7 @@ function showTab(name){
   document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('hidden',p.id!=='panel-'+name));
   if(name==='settings'){camStop();loadSettings();loadSetup();}
   else if(name==='plates'){camStop();loadPlates();}
+  else if(name==='filament'){camStop();loadFilament();}
   else if(!document.body.classList.contains('remote')){stopPreview();camStart();}
 }
 document.querySelectorAll('.tab-btn').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));
@@ -1212,6 +1303,39 @@ async function loadPlates(){
     box.innerHTML=d.sides.map(s=>`<figure><img src="/api/platemap/${s.side}.png?t=${t}" alt="side ${s.side} wear"><figcaption>Side ${s.side}${d.no_print[s.side]?' · do not print ('+d.no_print[s.side]+')':''}<br><span class="muted">${s.jobs} prints · ${s.used_pct}% of the plate used</span></figcaption></figure>`).join('');
   }catch(e){box.textContent=e.message;}
 }
+// filament tab: inventory of every spool
+async function filPost(url,body){
+  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const d=await r.json().catch(()=>({}));
+  $('filmsg').textContent=d.ok?(d.message||'Saved.'):(d.error||'Failed.');
+  loadFilament();
+}
+async function loadFilament(){
+  try{
+    const r=await fetch('/api/filament'); if(!r.ok) throw Error('Not available here.');
+    const d=await r.json();
+    $('filsum').textContent=d.summary;
+    const byId=Object.fromEntries(d.spools.map(s=>[s.id,s]));
+    $('filslots').innerHTML=Object.entries(d.slots).filter(([k,v])=>v.loaded).sort((a,b)=>a[0]-b[0]).map(([k,v])=>{
+      const s=byId[v.spool];
+      if(s) return `<div>Slot ${+k+1}: ${esc(s.name)} <span class="muted">· ${Math.round(s.left_g)} g${v.tag?' · tagged':''}</span></div>`;
+      const opts=d.spools.filter(x=>x.slot===null&&(!v.type||x.material===v.type)).map(x=>`<option value="${x.id}">${esc(x.name)} (${Math.round(x.left_g)} g)</option>`).join('');
+      return `<div>Slot ${+k+1}: unknown ${esc(v.type||'')}${v.tag?' (new tag)':''} <select data-slot="${k}" style="width:auto">${opts||'<option value="">add the spool below first</option>'}</select> <button data-assign="${k}">This one</button></div>`;
+    }).join('');
+    $('filspools').innerHTML=d.spools.map(s=>`<tr><td>${esc(s.name)}</td><td>${Math.round(s.left_g)} g</td><td>${s.slot===null?'shelf':'slot '+(s.slot+1)}</td>
+      <td><input type="text" data-left="${s.id}" placeholder="grams"> <button data-set="${s.id}">Set</button> <button data-gone="${s.id}">Used up</button></td></tr>`).join('')||'<tr><td colspan="4" class="muted">No spools yet.</td></tr>';
+  }catch(e){$('filsum').textContent=e.message;}
+}
+$('panel-filament').addEventListener('click',e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  if(b.dataset.assign!==undefined){const v=document.querySelector(`select[data-slot="${b.dataset.assign}"]`).value; if(v) filPost('/api/filament/assign',{slot:+b.dataset.assign,spool:+v});}
+  else if(b.dataset.set){const v=document.querySelector(`input[data-left="${b.dataset.set}"]`).value; if(v) filPost('/api/filament/spools/'+b.dataset.set,{left_g:+v});}
+  else if(b.dataset.gone){filPost('/api/filament/spools/'+b.dataset.gone,{gone:true});}
+});
+$('filadd').addEventListener('submit',e=>{
+  e.preventDefault(); const f=new FormData(e.target);
+  filPost('/api/filament/spools',{brand:f.get('brand'),material:f.get('material'),color:f.get('color'),grams:+f.get('grams'),count:+f.get('count')});
+});
 // settings tab
 function setupProminence(configured){
   document.body.classList.toggle('needs-setup',!configured);

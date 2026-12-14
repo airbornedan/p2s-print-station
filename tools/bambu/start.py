@@ -10,7 +10,7 @@ A started job with --local adds its first layer to the plate wear map (platemap.
 Nozzle: with --local, refuses when the file was sliced for a different nozzle size than the printer reports
 (or the printer's can't be read) unless --any-nozzle; without --local it is not checked.
 A file on the USB/SD card is addressed as ftp:///<name> (per OpenBambuAPI), NOT file:///sdcard/<name>."""
-import json, re, sys, time, zipfile
+import json, os, re, sys, time, zipfile
 
 
 def parse_slots(arg):
@@ -51,6 +51,23 @@ def nozzle_problem(sliced, reported):
         return ("nozzle: sliced for %g mm, printer is set to %g mm; set the nozzle on the printer screen "
                 "or reslice with --nozzle %g" % (sliced, reported, reported))
     return None
+
+
+def filament_warnings(local, ams_mapping, timeout=5):
+    """Warnings for loaded spools the station's inventory says are too low for this print (never refuses)."""
+    import urllib.request
+    import siteconf
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "print_station"))
+    from filament import sliced_grams
+    need = {}
+    for fid, g in sliced_grams(local).items():
+        if fid - 1 < len(ams_mapping) and ams_mapping[fid - 1] >= 0:
+            need[ams_mapping[fid - 1]] = need.get(ams_mapping[fid - 1], 0) + g
+    url = "http://127.0.0.1:%d/api/filament" % int(siteconf.get("port"))
+    d = json.load(urllib.request.urlopen(url, timeout=timeout))
+    spools = {s["slot"]: s for s in d["spools"] if s["slot"] is not None}
+    return ["filament: slot %d (%s) has about %d g; this print needs %d g" % (slot + 1, spools[slot]["name"],
+            spools[slot]["left_g"], g) for slot, g in sorted(need.items()) if slot in spools and spools[slot]["left_g"] < g]
 
 
 def printer_nozzle(timeout=8):
@@ -105,6 +122,11 @@ def main():
             problem = nozzle_problem(sliced_nozzle(local), printer_nozzle())
             if problem:
                 sys.exit(problem)
+        try:
+            for w in filament_warnings(local, ams_mapping):
+                print("WARNING", w)
+        except Exception as exc:
+            print("filament: not checked (%s)" % exc)
     import plateside
     if given:
         side = given

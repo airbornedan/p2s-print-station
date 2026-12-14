@@ -49,6 +49,10 @@ To send alerts through your own notification service instead, set `notify_url` i
 
 Before each print the printer draws a load line at the plate's front edge (stage 51, "Printing calibration lines"). The station takes a camera frame as that stage starts and three after it ends, and scores the change in the line's region of the picture (`prime_check_roi`, fractions of the frame; pixels that changed, per thousand). Frames, scores and the job's stage timeline go to `<state_dir>/prime_check/<job>/`. `prime_check = "observe"` (default) only records; `"pause"` also pauses the print and alerts when the score is under `prime_check_threshold`. Set the region and threshold from a few recorded jobs, including a clear or pale filament, before using `pause`.
 
+## Filament inventory
+
+The **Filament** tab (LAN only) lists every spool, loaded or on the shelf, with the grams left. Add spools there (brand, material, color, grams, count). A loaded spool is recognized by its AMS tag; reused Bambu tags work as IDs as long as the tag's material matches the spool (the printer loads and purges at the tag's temperatures). When a slot is loaded with an untagged spool or an unknown tag, the station sends a notice asking which spool it is, with a button per likely spool; the tab offers the same choice. Each print's grams per filament are read from its print file and subtracted at the end (the percent done for a failed or stopped print). The printer's remain % is ignored. `start.py` warns when a loaded spool has fewer grams than the print needs. `GET /api/filament/summary?material=PETG` returns one sentence for a voice assistant; `POST /api/filament/spools` takes `brand`, `material`, `color`, `grams`, `count` and an optional `tag` (a tag ID read by an NFC reader).
+
 ## Purge bin
 
 The station estimates how full the bin under the purge chute is: each print start adds `purge_start_g` (1 g), each tray change during a print `purge_change_g` (0.6 g). It alerts at 80% and at every print start once full. Set `purge_bin_capacity_g`, or leave it 0 and, the first time the bin is full, tap **Emptied, it was full** (or `POST /api/purge-bin/emptied` with `{"full": true}`): the count becomes the capacity. Until then it reminds you every 10 prints. `GET /api/purge-bin` shows the count.
@@ -80,7 +84,7 @@ printer-remote off
 From `print_station/`:
 
 ```
-python -m unittest test_link_policy test_gcodecheck test_slicecheck test_settings test_stick_cleanup test_plate_centre test_printer_stage test_alert_route test_purge_bin test_prime_check mobile.test_mobile mobile.test_push
+python -m unittest test_link_policy test_gcodecheck test_slicecheck test_settings test_stick_cleanup test_plate_centre test_printer_stage test_alert_route test_purge_bin test_prime_check test_filament mobile.test_mobile mobile.test_push
 (cd json_status && python -m unittest discover -p 'test_*.py')
 ```
 
