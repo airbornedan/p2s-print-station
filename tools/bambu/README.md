@@ -50,7 +50,7 @@ The plate's center wears first: after repeated prints there, parts can come loos
 
 - `render.py part.gcode.3mf out.png "#68724D"`: preview image.
 - `upload.py part.gcode.3mf`: copy to the USB stick.
-- `start.py <name.gcode.3mf> <ams_slot 0-3 | slot,slot,...> [url] [--local file] [--vibration] [--side N] [--any-side]`: start a file on the stick; a comma list gives each filament's slot (multi-color); vibration calibration only with `--vibration`. Plate side: `--side N`, else it homes, lowers the bed 30 mm and counts the dots (about 75 s); refuses sides 2 and 5 unless `--any-side`, and a side it can't read.
+- `start.py <name.gcode.3mf> <ams_slot 0-3 | slot,slot,...> [url] [--local file] [--vibration] [--side N] [--any-side] [--any-nozzle]`: with `--local`, refuses a file sliced for a different nozzle size than the printer is set to. Start a file on the stick; a comma list gives each filament's slot (multi-color); vibration calibration only with `--vibration`. Plate side: `--side N`, else it homes, lowers the bed 30 mm and counts the dots (about 75 s); refuses sides 2 and 5 unless `--any-side`, and a side it can't read.
 - `platemap.py show | add | reset | png`: plate wear map, see "Plate wear map".
 - `plateside.py [frame.jpg | --read]`: plate side on the bed (red-centered dots on the front-left edge, counted from a camera frame); `--read` first moves the bed to the reading height.
 - `status.py`, `hms.py`: state, temperatures, AMS, errors.

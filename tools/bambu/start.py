@@ -1,5 +1,5 @@
 """Start a print of a .gcode.3mf already on the P2S USB stick. LAN + Developer mode only.
-    P2S_ACCESS_CODE=<code> python3 start.py <name.gcode.3mf> <ams_slot 0-3 | slot,slot,...> [url] [--local <path to the same .gcode.3mf>] [--vibration] [--side N] [--any-side]
+    P2S_ACCESS_CODE=<code> python3 start.py <name.gcode.3mf> <ams_slot 0-3 | slot,slot,...> [url] [--local <path to the same .gcode.3mf>] [--vibration] [--side N] [--any-side] [--any-nozzle]
 Plate side: --side N names it; otherwise it homes, lowers the bed to the reading height and counts the dots
 (plateside.py). Refuses a do-not-print side (2, 5) unless --any-side, and a side it can't read.
 Maps the model filament to the given AMS slot; for a multi-color print, a comma list gives filament 1's slot,
@@ -7,6 +7,8 @@ filament 2's slot, ... (e.g. 2,0,3). Bed-level on; flow calibration off; vibrati
 ams_mapping needs one entry per project filament (-1 = unused); with --local it is read from the
 file's slice_info, so a project with several filaments (model on filament 2 of 5) maps correctly.
 A started job with --local adds its first layer to the plate wear map (platemap.py).
+Nozzle: with --local, refuses when the file was sliced for a different nozzle size than the printer reports
+(or the printer's can't be read) unless --any-nozzle; without --local it is not checked.
 A file on the USB/SD card is addressed as ftp:///<name> (per OpenBambuAPI), NOT file:///sdcard/<name>."""
 import json, re, sys, time, zipfile
 
@@ -32,13 +34,56 @@ def mapping(path, slots):
     return [(slots[i] if len(slots) > 1 else slots[0]) if i + 1 in used else -1 for i in range(n)]
 
 
+def sliced_nozzle(path):
+    """Nozzle diameter (mm) the file was sliced for, or None."""
+    info = zipfile.ZipFile(path).read("Metadata/slice_info.config").decode()
+    m = re.search(r'key="nozzle_diameters" value="([\d.]+)', info) or re.search(r'nozzle_diameter="([\d.]+)"', info)
+    return float(m.group(1)) if m else None
+
+
+def nozzle_problem(sliced, reported):
+    """Why the print must not start, or None when the sizes match."""
+    if sliced is None:
+        return "nozzle: the file doesn't say which nozzle it was sliced for; pass --any-nozzle"
+    if reported is None:
+        return "nozzle: couldn't read the printer's nozzle size; pass --any-nozzle"
+    if abs(sliced - reported) > 0.001:
+        return ("nozzle: sliced for %g mm, printer is set to %g mm; set the nozzle on the printer screen "
+                "or reslice with --nozzle %g" % (sliced, reported, reported))
+    return None
+
+
+def printer_nozzle(timeout=8):
+    """The printer's nozzle size setting (mm) from one status report, or None."""
+    import p2s
+    got = {}
+
+    def on_message(c, u, m):
+        p = json.loads(m.payload).get("print", {})
+        if "nozzle_diameter" in p:
+            got["d"] = p["nozzle_diameter"]
+    c, sn = p2s.connect(on_message)
+    c.loop_start()
+    p2s.request(c, sn, {"pushing": {"sequence_id": "0", "command": "pushall"}})
+    for _ in range(int(timeout * 2)):
+        if "d" in got:
+            break
+        time.sleep(0.5)
+    c.loop_stop(); c.disconnect()
+    try:
+        return float(got["d"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def main():
     import p2s
     args = sys.argv[1:]
     local = None
     vibration = "--vibration" in args
     any_side = "--any-side" in args
-    args = [a for a in args if a not in ("--vibration", "--any-side")]
+    any_nozzle = "--any-nozzle" in args
+    args = [a for a in args if a not in ("--vibration", "--any-side", "--any-nozzle")]
     given = None
     if "--side" in args:
         i = args.index("--side"); given = int(args[i + 1]); del args[i:i + 2]
@@ -56,6 +101,10 @@ def main():
         import gcodecheck
         if gcodecheck.start_problems(local):
             sys.exit(" ".join(gcodecheck.start_problems(local)))
+        if not any_nozzle:
+            problem = nozzle_problem(sliced_nozzle(local), printer_nozzle())
+            if problem:
+                sys.exit(problem)
     import plateside
     if given:
         side = given
