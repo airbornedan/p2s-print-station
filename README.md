@@ -43,7 +43,11 @@ After setup, use **Settings** to configure optional phone alerts or a second cam
 
 Every print, however it was started, alerts through [ntfy.sh](https://ntfy.sh): start, pause or run-out, printer error, no new layer for at least `stall_minutes` (20), finish. Install ntfy on your phone, subscribe to a long random topic on ntfy.sh, and enter that same topic under **Settings → Phone alerts**. Save and send a test notification. You can also put the topic directly in `~/.config/ntfy/topic` (`ntfy_topic_file`).
 
-To send alerts through your own notification service instead, set `notify_url` in `config.toml`: each alert is POSTed there as JSON (`title`, `text`, `priority`, `sender`), and goes to ntfy.sh if that fails.
+To send alerts through your own notification service instead, set `notify_url` in `config.toml`: each alert is POSTed there as JSON (`title`, `text`, `priority`, `sender`, `actions`), and goes to ntfy.sh if that fails. `actions` are buttons (`label`, `kind: post`, `url`) the service may offer; ntfy.sh ignores them.
+
+## Purge bin
+
+The station estimates how full the bin under the purge chute is: each print start adds `purge_start_g` (1 g), each tray change during a print `purge_change_g` (0.6 g). It alerts at 80% and at every print start once full. Set `purge_bin_capacity_g`, or leave it 0 and, the first time the bin is full, tap **Emptied, it was full** (or `POST /api/purge-bin/emptied` with `{"full": true}`): the count becomes the capacity. Until then it reminds you every 10 prints. `GET /api/purge-bin` shows the count.
 
 ## Remote monitoring (optional)
 
@@ -72,7 +76,7 @@ printer-remote off
 From `print_station/`:
 
 ```
-python -m unittest test_link_policy test_gcodecheck test_slicecheck test_settings test_stick_cleanup test_plate_centre test_printer_stage test_alert_route mobile.test_mobile mobile.test_push
+python -m unittest test_link_policy test_gcodecheck test_slicecheck test_settings test_stick_cleanup test_plate_centre test_printer_stage test_alert_route test_purge_bin mobile.test_mobile mobile.test_push
 (cd json_status && python -m unittest discover -p 'test_*.py')
 ```
 

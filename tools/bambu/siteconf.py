@@ -30,6 +30,9 @@ DEFAULTS = {
     "ntfy_topic_file": ("~/.config/ntfy/topic", None),   # phone alerts (ntfy.sh topic); missing file = off
     "notify_url": ("", None),           # optional: POST alerts as JSON to your own service first; ntfy.sh is the fallback
     "stall_minutes": (20, None),
+    "purge_start_g": (1.0, None),       # purge-bin estimate: grams per print start (load + purge), per tray change
+    "purge_change_g": (0.6, None),
+    "purge_bin_capacity_g": (0, None),  # 0 = learn it: "Emptied, it was full" records the count as the capacity
     "delete_timelapse": (True, None),   # empty the USB stick's /timelapse at each new job
     "stick_max_age_days": (5, None),    # delete print files older than this from the USB stick
     "phone_alerts": (True, None),       # ntfy pushes on/off (the topic file must exist too)

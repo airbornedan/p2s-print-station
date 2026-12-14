@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools", "bambu
 import p2s  # noqa: E402
 import siteconf  # noqa: E402
 from job_alerts import JobAlerts
+from purge_bin import PurgeBin
 from status_cache import StatusCache
 from link_policy import LinkPolicy
 from camera_relay import CameraHub, FFmpegReader, MjpegReader, WebcamReader
@@ -59,22 +60,23 @@ def _ntfy_topic():
         return ""
 
 
-def _publish_notify_url(url, msg, pri):
-    """POST the alert as JSON (title, text, priority, sender) to your own notification service."""
-    body = json.dumps({"title": "Printer", "text": msg, "priority": pri, "sender": "print-station"}).encode()
+def _publish_notify_url(url, msg, pri, actions=()):
+    """POST the alert as JSON (title, text, priority, sender, actions) to your own notification service."""
+    body = json.dumps({"title": "Printer", "text": msg, "priority": pri, "sender": "print-station",
+                       "actions": list(actions)}).encode()
     req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=15) as response:
         response.read()
 
 
-def _publish_alert(msg, pri):
+def _publish_alert(msg, pri, actions=()):
     """notify_url first when set; ntfy.sh if it is unset or fails. Raises if no route worked."""
     url, topic = siteconf.get("notify_url"), _ntfy_topic()
     if not url and not topic:
         raise ValueError("Save your ntfy topic first.")
     if url:
         try:
-            return _publish_notify_url(url, msg, pri)
+            return _publish_notify_url(url, msg, pri, actions)
         except Exception as e:
             print("notify_url failed:", type(e).__name__, file=sys.stderr)
             if not topic:
@@ -82,7 +84,7 @@ def _publish_alert(msg, pri):
     _publish_ntfy(topic, msg, pri)
 
 
-def _ntfy(msg, pri=4):
+def _ntfy(msg, pri=4, actions=()):
     """Phone alert: notify_url (siteconf) if set, else ntfy.sh with the topic from a private file (ntfy_topic_file)."""
     if not siteconf.get("phone_alerts"):
         return
@@ -91,13 +93,20 @@ def _ntfy(msg, pri=4):
 
     def send():
         try:
-            _publish_alert(msg, pri)
+            _publish_alert(msg, pri, actions)
         except Exception as e:
             print("phone alert failed:", type(e).__name__, file=sys.stderr)
     threading.Thread(target=send, daemon=True).start()
 
 
 _job_alerts = JobAlerts(_ntfy, stall_min=siteconf.get("stall_minutes"))
+# Buttons a notify_url service can show (POSTs to this station on loopback).
+_purge_url = "http://127.0.0.1:%d/api/purge-bin/emptied" % int(siteconf.get("port"))
+_purge_bin = PurgeBin(os.path.join(siteconf.path("state_dir"), "purge_bin.json"), _ntfy,
+                      start_g=float(siteconf.get("purge_start_g")), change_g=float(siteconf.get("purge_change_g")),
+                      capacity_g=float(siteconf.get("purge_bin_capacity_g")),
+                      actions=[{"label": "Emptied", "kind": "post", "url": _purge_url},
+                               {"label": "Emptied, it was full", "kind": "post", "url": _purge_url + "?full=1"}])
 
 
 def _job_alert_ticker():
@@ -145,6 +154,7 @@ def _on_message(c, u, m):
     # Monitor consumes raw reports, never stale fields from the merged UI snapshot.
     _mobile_status.observe(p)
     _job_alerts.observe(p)
+    _purge_bin.observe(p)
     _stick_cleanup.observe(p)
 
 
@@ -596,6 +606,25 @@ def _printer_configured():
         return bool(p2s.serial() and p2s.code())
     except (OSError, AttributeError, IndexError):
         return False
+
+
+@app.get("/api/purge-bin")
+def api_purge_bin():
+    return jsonify(_purge_bin.status())
+
+
+@app.post("/api/purge-bin/emptied")
+def api_purge_bin_emptied():
+    # A browser form can't send JSON cross-site; the notices service presses from loopback with X-Via.
+    via_notices = (request.headers.get("X-Via") == "notices" and request.remote_addr in ("127.0.0.1", "::1")
+                   and not _is_remote())
+    if not via_notices and not request.is_json:
+        return jsonify(ok=False, error="JSON required."), 400
+    full = request.args.get("full") == "1" or bool((request.get_json(silent=True) or {}).get("full"))
+    msg = _purge_bin.emptied(full)
+    response = jsonify(ok=True, message=msg, status=_purge_bin.status())
+    response.headers["X-Result"] = msg
+    return response
 
 
 @app.get("/api/setup")

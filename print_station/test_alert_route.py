@@ -7,7 +7,7 @@ import station
 class AlertRoute(unittest.TestCase):
     def run_alert(self, url, topic, url_fails=False):
         sent = []
-        def to_url(u, msg, pri):
+        def to_url(u, msg, pri, actions=()):
             if url_fails:
                 raise OSError("down")
             sent.append(("url", u))
