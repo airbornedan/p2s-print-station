@@ -19,6 +19,7 @@ import p2s  # noqa: E402
 import siteconf  # noqa: E402
 from job_alerts import JobAlerts
 from purge_bin import PurgeBin
+from prime_check import PrimeCheck
 from status_cache import StatusCache
 from link_policy import LinkPolicy
 from camera_relay import CameraHub, FFmpegReader, MjpegReader, WebcamReader
@@ -102,6 +103,17 @@ def _ntfy(msg, pri=4, actions=()):
 _job_alerts = JobAlerts(_ntfy, stall_min=siteconf.get("stall_minutes"))
 # Buttons a notify_url service can show (POSTs to this station on loopback).
 _purge_url = "http://127.0.0.1:%d/api/purge-bin/emptied" % int(siteconf.get("port"))
+def _prime_failed(job):
+    ok, _ = _control("pause")
+    _ntfy("%s: no prime line seen at the start; %s. Check the nozzle and filament."
+          % (job.get("name") or "print", "paused" if ok else "PAUSE FAILED"), 5)
+
+
+# Prime-line check: frames around the load line, scored; pauses only in mode "pause" (camera via the shared reader).
+_prime_check = PrimeCheck(os.path.join(siteconf.path("state_dir"), "prime_check"),
+                          lambda: _cameras.frame(timeout=20), mode=siteconf.get("prime_check"),
+                          roi=tuple(siteconf.get("prime_check_roi")),
+                          threshold=float(siteconf.get("prime_check_threshold")), on_fail=_prime_failed)
 _purge_bin = PurgeBin(os.path.join(siteconf.path("state_dir"), "purge_bin.json"), _ntfy,
                       start_g=float(siteconf.get("purge_start_g")), change_g=float(siteconf.get("purge_change_g")),
                       capacity_g=float(siteconf.get("purge_bin_capacity_g")),
@@ -155,6 +167,10 @@ def _on_message(c, u, m):
     _mobile_status.observe(p)
     _job_alerts.observe(p)
     _purge_bin.observe(p)
+    try:
+        _prime_check.observe(p)
+    except Exception as e:                  # never let the check disturb report handling
+        print("prime check failed:", e, file=sys.stderr)
     _stick_cleanup.observe(p)
 
 
