@@ -82,6 +82,15 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(self.client.get('/api/status', base_url='https://wrong.example').status_code, 400)
 
+    def test_device_checks_close_the_database(self):
+        import os
+        self.enroll()
+        fds = lambda: len(os.listdir('/proc/self/fd'))
+        before = fds()
+        for _ in range(300):
+            self.assertEqual(self.request('/api/status').status_code, 200)
+        self.assertLess(fds() - before, 5)
+
     def test_revocation(self):
         self.enroll()
         ident = self.devices.list()[0][0]

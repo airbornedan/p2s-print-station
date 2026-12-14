@@ -4,6 +4,7 @@ import secrets
 import sqlite3
 import time
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 DEFAULT_DB = Path.home() / '.local/state/print_station/mobile/devices.sqlite'
@@ -29,8 +30,15 @@ class Devices:
                     created REAL, used REAL, revoked INTEGER DEFAULT 0);
             ''')
 
+    @contextmanager
     def connect(self):
-        return sqlite3.connect(self.path, timeout=5)
+        """One transaction, then close (sqlite3's own context manager commits but leaves the file open)."""
+        db = sqlite3.connect(self.path, timeout=5)
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
 
     def code(self):
         code = f'{secrets.randbelow(100_000_000):08d}'
