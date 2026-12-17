@@ -3,3 +3,4 @@
 #filename{overflow-wrap:anywhere;color:#e8f1f5;margin-top:0}
 
 .notification-tools{display:flex;flex-wrap:wrap;gap:8px}#notification-photo{width:100%;border-radius:8px}#notification-body{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}button[hidden]{display:none}.swatch.clear{background:repeating-conic-gradient(#ddd 0 25%,#888 0 50%) 0 0/10px 10px}
+select,select::picker(select){appearance:base-select}select::picker(select){background:#c9d0d8;border:1px solid #537383;border-radius:8px;padding:0}select option{background:#c9d0d8;color:#11151b;padding:8px 12px}select option:hover{background:#b3bcc6}select option:checked{background:#223c49;color:#e8f1f5}select option::checkmark{display:none}

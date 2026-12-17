@@ -920,6 +920,7 @@ button:disabled{opacity:.4;cursor:default}
          padding:20px;color:var(--mut);font-size:13px}
 select,input[type=text]{width:100%;font:inherit;color:var(--fg);background:#11151b;border:1px solid var(--line);
        border-radius:8px;padding:9px 10px}
+select option{background:#c9d0d8;color:#11151b}select option:checked{background:#11151b;color:var(--fg)}
 .warn{color:var(--warn);font-size:13px}.ok{color:var(--run);font-size:13px}
 .remotebar{display:none;align-items:center;gap:12px;padding:8px 16px;background:#2b2414;border-bottom:1px solid var(--line)}
 .remote .remotebar{display:flex}
