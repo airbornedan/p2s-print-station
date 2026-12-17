@@ -33,6 +33,7 @@ cd ~/.local/share/print_station/bbl && <AppImage> --appimage-extract 'resources/
 ```
 
 Run: `cd ~/print-station/print_station && ~/.local/share/print_station/venv/bin/python station.py`, open `http://<host>:8078/`.
+Command-line tools (status, slice, start, control): [tools/bambu](tools/bambu/README.md).
 As a service: `deploy/print-station.service` → `~/.config/systemd/user/`, then `systemctl --user enable --now print-station`.
 
 Open **Set up printer** on the monitor for first-time configuration. Enter the printer's LAN IP, serial, and access code, then save and test the connection. The serial and code can also come from Bambu Studio's saved config. Environment overrides (`P2S_IP`, `P2S_SERIAL`, and `P2S_ACCESS_CODE`) take precedence. The access code changes on a cloud ↔ LAN switch.

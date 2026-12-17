@@ -2,6 +2,8 @@
 
 Command-line P2S tools. Settings: `siteconf.py`. Shared connection: `p2s.py`.
 
+Run with the station's venv (see [Install](../../README.md#install)): `~/.local/share/print_station/venv/bin/python status.py`. System Python lacks `paho-mqtt`.
+
 ## Access code and modes
 
 The LAN access code is a credential; never commit it. Read from `$P2S_ACCESS_CODE`, `config.toml`, or Bambu Studio's saved config. It changes on cloud ↔ LAN switch.
