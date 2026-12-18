@@ -26,6 +26,7 @@ phone_alerts = true       # ntfy pushes; needs ntfy_topic_file too
 # prime_check_roi = [0.74, 0.70, 0.84, 0.87]   # load line: front edge, X 100-140
 # prime_check_threshold = 5.0
 stall_minutes = 20        # alert when no new layer arrives for this long
+alert_on_start = true     # phone alert when a job starts; false if you always start jobs yourself
 inbox = "~/print_inbox"   # files offered for printing
 work_dir = "~/.local/share/print_station/work"
 state_dir = "~/.local/state/print_station"

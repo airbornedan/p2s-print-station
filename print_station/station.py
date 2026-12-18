@@ -101,7 +101,7 @@ def _ntfy(msg, pri=4, actions=()):
     threading.Thread(target=send, daemon=True).start()
 
 
-_job_alerts = JobAlerts(_ntfy, stall_min=siteconf.get("stall_minutes"))
+_job_alerts = JobAlerts(_ntfy, stall_min=siteconf.get("stall_minutes"), on_start=siteconf.get("alert_on_start"))
 # Buttons a notify_url service can show (POSTs to this station on loopback).
 _purge_url = "http://127.0.0.1:%d/api/purge-bin/emptied" % int(siteconf.get("port"))
 def _prime_failed(job):

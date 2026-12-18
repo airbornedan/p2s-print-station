@@ -42,7 +42,7 @@ After setup, use **Settings** to configure optional phone alerts or a second cam
 
 ## Phone alerts (ntfy)
 
-Every print, however it was started, alerts through [ntfy.sh](https://ntfy.sh): start, pause or run-out, printer error, no new layer for at least `stall_minutes` (20), finish. Install ntfy on your phone, subscribe to a long random topic on ntfy.sh, and enter that same topic under **Settings → Phone alerts**. Save and send a test notification. You can also put the topic directly in `~/.config/ntfy/topic` (`ntfy_topic_file`).
+Every print, however it was started, alerts through [ntfy.sh](https://ntfy.sh): start, pause or run-out, printer error, no new layer for at least `stall_minutes` (20), finish. Set `alert_on_start = false` to skip the start alert if you start every job yourself. Install ntfy on your phone, subscribe to a long random topic on ntfy.sh, and enter that same topic under **Settings → Phone alerts**. Save and send a test notification. You can also put the topic directly in `~/.config/ntfy/topic` (`ntfy_topic_file`).
 
 To send alerts through your own notification service instead, set `notify_url` in `config.toml`: each alert is POSTed there as JSON (`title`, `text`, `priority`, `sender`, `actions`), and goes to ntfy.sh if that fails. `actions` are buttons (`label`, `kind: post`, `url`) the service may offer; ntfy.sh ignores them.
 

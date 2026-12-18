@@ -13,8 +13,8 @@ RUNNING, PAUSED, ENDED = 'RUNNING', 'PAUSE', ('FINISH', 'FAILED')
 
 
 class JobAlerts:
-    def __init__(self, notify, clock=time.time, stall_min=20):
-        self.notify, self.clock, self.stall = notify, clock, stall_min * 60
+    def __init__(self, notify, clock=time.time, stall_min=20, on_start=True):
+        self.notify, self.clock, self.stall, self.on_start = notify, clock, stall_min * 60, on_start
         self.lock = threading.Lock()
         self.s = {}                     # merged fields
         self.layer_at = clock()         # when the layer last changed
@@ -47,7 +47,8 @@ class JobAlerts:
             if state == RUNNING and was not in (RUNNING, PAUSED):          # new job
                 self.errors.clear()
                 self.layer_at, self.stalled, self.timed, self.longest = self.clock(), False, False, 0
-                self._tell('started.', 3)
+                if self.on_start:
+                    self._tell('started.', 3)
             if self.s.get('layer_num') != old.get('layer_num'):
                 now = self.clock()
                 if self.timed:

@@ -40,6 +40,14 @@ class AlertsTest(unittest.TestCase):
         running(a, layer=0)
         self.assertEqual(sent, [('holder: started.', 3)])
 
+    def test_start_alert_off(self):
+        sent = []
+        a = JobAlerts(lambda m, p: sent.append((m, p)), clock=Clock(), stall_min=20, on_start=False)
+        a.observe({'gcode_state': 'IDLE', 'subtask_name': 'holder'})
+        running(a, layer=0)
+        a.observe({'gcode_state': 'FINISH'})
+        self.assertEqual(sent, [('holder: finished.', 3)])
+
     def test_spool_switch_is_quiet(self):
         a, sent, _ = make(); running(a)
         a.observe({'ams': {'tray_now': '0'}})
