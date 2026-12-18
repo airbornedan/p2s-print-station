@@ -4,7 +4,7 @@
                      [--brim auto|outer|none] [--nozzle 0.4] [--quality "0.20mm Standard @BBL P2S"]
                      [--filament "Generic PLA @BBL P2S" ...]
                      [--allow-warnings] [--place X,Y | --keep-position] [--side N] [--allow-center] [--one-object]
-                     [--cold auto|on|off]
+                     [--cold auto|on|off] [--block part.stl=blocker.stl ...]
 
 --supports is required: the choice is made on purpose, never by default. If the slicer warns (e.g. "floating
 cantilever ... enable support generation") no file is written and the exit status is 2, unless
@@ -30,13 +30,17 @@ parts", so they keep their layout and stacking. --filament, repeated, gives fila
 (missing ones repeat the last). A prime tower goes in a free plate corner. The object can only be skipped as a
 whole. start.py maps each filament to its AMS slot.
 
+Support blockers: --block part.stl=blocker.stl keeps supports out of the blocker's volume on that part (e.g. a
+groove that must stay clean). Draw the blocker in the part STL's own coordinates; it moves with the part.
+Repeat for more parts. Not with multi-color.
+
 Cold room (--cold auto, the default): when the room by the printer is below cold_room_c (siteconf, 18 C; read
 from the idle bed, see ambient.py) the print warms the enclosure first (bed held at its first-layer temperature
 for SOAK_MIN minutes before the start sequence goes on) and cools less: PETG part fan capped at 40%, off for the
 first 5 layers, bed +8 C (up to 80); PLA keeps its part fan but loses the auxiliary (chamber) fan and the
 part fan stays off for the first 2 layers. --cold on/off forces it.
 """
-import argparse, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, json, os, re, shutil, subprocess, sys, tempfile, zipfile
 
 import numpy as np
 
@@ -69,6 +73,8 @@ def main():
     ap.add_argument("--allow-center", action="store_true", help="allow a footprint on the worn plate center")
     ap.add_argument("--one-object", action="store_true",
                     help="allow an STL of several separate pieces (sliced as one part that can't be skipped)")
+    ap.add_argument("--block", action="append", default=[], metavar="PART.stl=BLOCKER.stl",
+                    help="support blocker for one part, in the part STL's coordinates (repeatable)")
     ap.add_argument("--cold", default="auto", choices=("auto", "on", "off"),
                     help="cold-room mode: enclosure soak and less cooling (auto: room below cold_room_c)")
     a = ap.parse_args()
@@ -79,6 +85,16 @@ def main():
     multi = any(slots)
     if len(a.filament) > 1 and not multi:
         sys.exit("several --filament: mark each part's filament with part.stl@N")
+    blocks = {}
+    for kv in a.block:
+        part, _, blocker = kv.partition("=")
+        if part not in stls or not blocker:
+            sys.exit("--block %s: give part.stl=blocker.stl, with part.stl one of the parts being sliced" % kv)
+        if not os.path.isfile(blocker):
+            sys.exit("--block: no such file %s" % blocker)
+        blocks.setdefault(part, []).append(blocker)
+    if blocks and multi:
+        sys.exit("--block doesn't work with multi-color parts")
     meshes = [placement.load_tris(f) for f in stls]
     for f, tris in zip(stls, meshes):
         n = len(placement.pieces(tris))
@@ -178,6 +194,7 @@ def main():
                 if not placement.on_plate([x0 + dx, y0 + dy, x1 + dx, y1 + dy]):
                     sys.exit("parts run off the plate at %g,%g" % spot)
                 models, arrange = [], "0"
+                moved_blocks = {}
                 footprint = [x0 + dx, y0 + dy, x1 + dx, y1 + dy]
                 for i, (f, tris) in enumerate(zip(stls, meshes)):
                     d = os.path.join(tmp, "p%d" % i)   # own folder: the file name is the part's name
@@ -188,6 +205,12 @@ def main():
                     if multi:
                         moved[:, :, 2] = tris[:, :, 2] - block[:, :, 2].min()
                     placement.write_stl(models[-1], moved)
+                    for j, bf in enumerate(blocks.get(f, [])):
+                        bp = os.path.join(d, "blocker%d_%s" % (j, os.path.basename(bf)))
+                        placement.write_stl(bp, placement.shift(placement.load_tris(bf), dx, dy))
+                        moved_blocks.setdefault(models[-1], []).append(bp)
+            elif blocks:
+                sys.exit("--block needs the parts placed: lay them out and use --keep-position, or --place X,Y")
             elif len(stls) > 1 or multi:
                 sys.exit("parts too big as a block to keep off the plate center; lay them out and use --keep-position")
             else:
@@ -202,6 +225,14 @@ def main():
             asm = os.path.join(tmp, "assemble.json")
             with open(asm, "w") as f:
                 json.dump(assemble_list(models, slots, os.path.basename(a.out)), f)
+            cmd += ["--load-assemble-list", asm]
+        elif blocks:
+            # Each part is its own object (assemble index i+1); its blockers join it as support_blocker volumes.
+            asm = os.path.join(tmp, "assemble.json")
+            if a.keep_position:
+                moved_blocks = {os.path.abspath(f): [os.path.abspath(b) for b in blocks.get(f, [])] for f in stls}
+            with open(asm, "w") as f:
+                json.dump(blocker_list(models, moved_blocks, os.path.basename(a.out)), f)
             cmd += ["--load-assemble-list", asm]
         else:
             cmd += models
@@ -227,6 +258,8 @@ def main():
         b = placement.sliced_bbox(out)
         if b:
             print("on the plate: x %.0f-%.0f, y %.0f-%.0f mm (brim included; origin front-left)" % (b[0], b[2], b[1], b[3]))
+        if blocks:
+            name_objects(out, ["%s" % os.path.basename(m) for m in models])
         found = parts.read_parts(out) or []
         if multi:
             names = placement.sliced_names(out)
@@ -289,6 +322,34 @@ def assemble_list(models, slots, name):
     return {"plates": [{"plate_name": name, "need_arrange": False, "objects": [
         {"path": m, "count": 1, "filaments": [n], "assemble_index": [1], "pos_x": [0], "pos_y": [0], "pos_z": [0]}
         for m, n in zip(models, slots)]}]}
+
+
+def blocker_list(models, blockers, name):
+    """--load-assemble-list for separate parts (one object each, kept in place) with support blockers merged
+    into their parts."""
+    objs = []
+    for i, m in enumerate(models, 1):
+        objs.append({"path": m, "count": 1, "filaments": [1], "assemble_index": [i],
+                     "pos_x": [0], "pos_y": [0], "pos_z": [0]})
+        for b in blockers.get(m, []):
+            objs.append({"path": b, "count": 1, "filaments": [1], "assemble_index": [i], "subtype": "support_blocker",
+                         "pos_x": [0], "pos_y": [0], "pos_z": [0]})
+    return {"plates": [{"plate_name": name, "need_arrange": False, "objects": objs}]}
+
+
+def name_objects(path, names):
+    """Rename the slicer's merged objects (assemble_1, assemble_2, ...) to their parts' file names, in place."""
+    swap = lambda text: re.sub(r"assemble_(\d+)", lambda m: names[int(m.group(1)) - 1]
+                               if 0 < int(m.group(1)) <= len(names) else m.group(0), text)
+    tmp = path + ".tmp"
+    with zipfile.ZipFile(path) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename in ("Metadata/model_settings.config", "Metadata/slice_info.config",
+                                 "Metadata/plate_1.json", "3D/3dmodel.model"):
+                data = swap(data.decode("utf-8")).encode("utf-8")
+            zout.writestr(item, data)
+    os.replace(tmp, path)
 
 
 PREVIEW = ["#2E8B57", "#C0C0C0", "#202020", "#B22222", "#F0E68C", "#4682B4", "#8B4513", "#FFFFFF"]
