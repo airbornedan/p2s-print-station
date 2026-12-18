@@ -1,6 +1,6 @@
 """Announce the printer to Bambu Studio on this machine, so Studio finds it in LAN mode at every launch.
 
-The printer's own discovery broadcasts don't reach Master Control, so Studio never rediscovers it and falls back to
+The printer's own discovery broadcasts don't reach the station computer, so Studio never rediscovers it and falls back to
 the cloud (offline in LAN + Developer mode). This sends the same SSDP NOTIFY to 127.0.0.1:2021 every few seconds;
 Studio then connects directly with the access code it already has. Local only: nothing leaves the machine.
     python3 ssdp_announce.py            (printer IP from print-station config, serial from Studio's config)

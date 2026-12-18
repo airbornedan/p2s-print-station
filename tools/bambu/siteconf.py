@@ -26,6 +26,8 @@ DEFAULTS = {
     "camera_width": (1280, "PRINT_STATION_CAM_W"),
     "vibration_every": (12, None),
     "centre_keepout_mm": (30, None),
+    "no_print_sides": ({}, None),       # {"side": "reason"}: start.py refuses these plate sides
+    "worn_spots": ([], None),           # [{side, center [x, y] mm, radius_mm, uses}]: wear before the plate map began
     "cold_room_c": (18, None),          # slice.py cold-room mode below this room temperature (C)
     "ntfy_topic_file": ("~/.config/ntfy/topic", None),   # phone alerts (ntfy.sh topic); missing file = off
     "notify_url": ("", None),           # optional: POST alerts as JSON to your own service first; ntfy.sh is the fallback

@@ -3,7 +3,8 @@
     python plateside.py [frame.jpg]     # no file: grabs a frame from the camera where the bed is
     python plateside.py --read           # homes, lowers the bed to the reading height, then reads
 
-Sides 1-6 carry 1-6 dots (silver with a red center) at the front-left edge. NO_PRINT sides are refused by start.py.
+Mark each plate side with 1-6 dots (silver with a red center) along its left edge (looking in), the camera side. Sides listed in config
+no_print_sides are refused by start.py.
 The camera reads them best from above: READ_DROP mm below where homing leaves the bed (checked on side 4).
 """
 import json, os, sys, time
@@ -11,7 +12,13 @@ import json, os, sys, time
 import numpy as np
 from PIL import Image
 
-NO_PRINT = {2: "smeared PETG", 5: "worn center"}
+
+
+def no_print():
+    """{side: reason} for the plate sides config no_print_sides refuses."""
+    import siteconf
+    return {int(k): str(v) for k, v in (siteconf.get("no_print_sides") or {}).items()}
+
 READ_DROP = 30      # mm the bed goes down from its homed position for the reading
 MOVE_WAIT = 75      # s for homing and the drop; the printer reports no position
 
@@ -105,5 +112,6 @@ if __name__ == "__main__":
         to_read_height()
         arg = None
     n = side(arg)
-    print("plate side %d%s" % (n, " (do not print: %s)" % NO_PRINT[n] if n in NO_PRINT else "") if n
+    refused = no_print()
+    print("plate side %d%s" % (n, " (do not print: %s)" % refused[n] if n in refused else "") if n
           else "plate side: no dots read")

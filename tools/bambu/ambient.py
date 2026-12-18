@@ -2,7 +2,7 @@
 
 The P2S reports no chamber temperature. An idle bed with its heater off (target 0) and below
 IDLE_MAX_C has cooled to about room temperature, so that reading stands in; a warm bed gives None.
-A room sensor on Dumont would replace this later.
+A dedicated room sensor would be better.
 """
 import json
 import threading

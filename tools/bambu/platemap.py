@@ -2,7 +2,7 @@
 
 start.py records each started print: its first-layer footprint (parts, brims, supports, prime tower) on the
 plate side it read. The purge line is in the start G-code, before the first layer, so it never counts.
-PETG counts 2 uses, other filaments 1. Side 5's worn center starts at 100 uses (seeded when the store is made).
+PETG counts 2 uses, other filaments 1. Config worn_spots seeds wear from before tracking when the store is made.
 slice.py places a part where the cells under it have the least use.
 Store: platemap.db in state_dir, one row per job, so a wrong row can be deleted and the map rebuilt;
 a new plate side starts over with `reset`.
@@ -18,7 +18,13 @@ import numpy as np
 PLATE, CELL = 256, 2
 N = PLATE // CELL
 PETG_WEIGHT = 2
-WORN = {5: ((128, 128), 30, 100)}   # side: (center mm, radius mm, uses) worn before tracking started
+
+
+def worn():
+    """{side: ((x, y) mm, radius mm, uses)} from config worn_spots: wear from before tracking started."""
+    import siteconf
+    return {int(w["side"]): (tuple(w["center"]), w["radius_mm"], w["uses"]) for w in siteconf.get("worn_spots") or []}
+
 _NUM = re.compile(r"([XYZEIJF])(-?\d*\.?\d+)")
 
 
@@ -118,7 +124,7 @@ def connect(path=None):
     db.execute("create table if not exists jobs (id integer primary key, ts real, side integer, name text, "
                "material text, weight integer, cells blob)")
     if not db.execute("select count(*) from jobs").fetchone()[0]:
-        for side, (center, radius, uses) in WORN.items():
+        for side, (center, radius, uses) in worn().items():
             db.execute("insert into jobs (ts, side, name, material, weight, cells) values (?, ?, ?, ?, ?, ?)",
                        (time.time(), side, "worn center (before tracking)", "", uses,
                         np.packbits(_worn_mask(center, radius)).tobytes()))
@@ -245,7 +251,7 @@ def _scale(db):
     """Use level drawn full red: twice the average of the used cells over every side (at least 2)."""
     vals = [counts(db, s) for s in range(1, 7)]
     used = np.concatenate([v[v > 0] for v in vals]) if vals else np.zeros(0)
-    seeded = sum(u for _, _, u in WORN.values())
+    seeded = sum(u for _, _, u in worn().values())
     used = used[used < seeded] if used.size else used     # the seeded worn center doesn't set the scale
     return max(2.0, 2 * float(used.mean())) if used.size else 2.0
 

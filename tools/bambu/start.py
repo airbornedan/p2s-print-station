@@ -138,8 +138,9 @@ def main():
             sys.exit("plate side: camera check failed (%s); pass --side N" % exc)
         if not side:
             sys.exit("plate side: no dots read; check the plate and pass --side N")
-    if side in plateside.NO_PRINT and not any_side:
-        sys.exit("plate side %d: do not print (%s); swap the plate or pass --any-side" % (side, plateside.NO_PRINT[side]))
+    refused = plateside.no_print()
+    if side in refused and not any_side:
+        sys.exit("plate side %d: do not print (%s); swap the plate or pass --any-side" % (side, refused[side]))
     print("plate side %d%s" % (side, " (given)" if given else ""))
     ams_mapping2 = [{"ams_id": 0, "slot_id": s} if s >= 0 else {"ams_id": 255, "slot_id": 255} for s in ams_mapping]
     seq = p2s.sequence_id()

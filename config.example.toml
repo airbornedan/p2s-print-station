@@ -11,6 +11,8 @@ bambu_studio_conf = "~/.config/BambuStudio/BambuStudio.conf"   # printer serial 
 port = 8078
 remote_port = 8079        # remote-only listener (tunnel end)
 vibration_every = 12      # vibration calibration runs on every Nth send (0 = only when ticked)
+# no_print_sides = { 5 = "worn center" }   # plate sides start.py refuses (sides marked with 1-6 dots, see plateside.py)
+# worn_spots = [ { side = 5, center = [128, 128], radius_mm = 30, uses = 100 } ]   # wear from before the plate map began
 centre_keepout_mm = 30    # refuse prints touching this radius around the plate centre (worn) when they fit beside it; 0 = off
 ntfy_topic_file = "~/.config/ntfy/topic"   # phone alerts via ntfy.sh; missing file = off
 delete_timelapse = true   # empty the USB stick's /timelapse folder at each new job; false = keep videos

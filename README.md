@@ -80,6 +80,10 @@ printer-remote off
 
 **Phone app:** see `print_station/mobile/README.md`.
 
+## Plate sides
+
+Optional. Paint 1–6 dots (silver with a red center) along each plate side's left edge (looking in, the camera side), in a row along the back ~60% of that edge, 10–60 mm apart, with no other red objects in that area; `tools/bambu/plateside.py --read` counts them with the chamber camera. `start.py` refuses sides listed in `no_print_sides` and records each first layer in a per-side wear map (`platemap.py`) that `slice.py` uses to place parts on the least-used spot. `worn_spots` seeds wear from before tracking. Faded red centers can misread; pass `start.py --side N` to name the side.
+
 ## Tests
 
 From `print_station/`:

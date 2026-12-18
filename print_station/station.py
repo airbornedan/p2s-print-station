@@ -655,7 +655,7 @@ def api_filament():
 
 @app.get("/api/filament/summary")
 def api_filament_summary():
-    """Plain sentence for Jarvis: ?material=PETG narrows it."""
+    """Plain sentence for a voice assistant: ?material=PETG narrows it."""
     return jsonify(text=_filament.summary(request.args.get("material")))
 
 
@@ -816,7 +816,7 @@ def platemap_summary():
     import platemap, plateside
     db = platemap.connect()
     try:
-        return jsonify(sides=platemap.summary(db), no_print={str(k): v for k, v in plateside.NO_PRINT.items()})
+        return jsonify(sides=platemap.summary(db), no_print={str(k): v for k, v in plateside.no_print().items()})
     finally:
         db.close()
 
@@ -1098,7 +1098,7 @@ table.fil td,table.fil th{padding:5px 6px;border-bottom:1px solid var(--line)}ta
         <div class="muted" id="setmsg"></div>
       </div>
       <div class="card">
-        <div class="muted" style="margin-bottom:10px">Remote access (danzbb.com/printer/)</div>
+        <div class="muted" style="margin-bottom:10px">Remote access (&lt;server&gt;/printer/)</div>
         <div id="remstatus">—</div>
         <div class="setbtns">
           <button data-remote="on">On 4 h</button><button data-remote="allow">Allow latest relay login</button>

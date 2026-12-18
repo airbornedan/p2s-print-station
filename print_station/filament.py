@@ -63,7 +63,7 @@ class Inventory:
     def _by_tag(self, tag):
         return next((s for s in self.d['spools'].values() if s.get('tag') == tag and not s['gone']), None)
 
-    # ---- edits (station page, Jarvis, notice buttons) ----
+    # ---- edits (station page, voice assistant, notice buttons) ----
     def add(self, brand, material, color, grams=1000, count=1, tag=None):
         material = material.strip().upper()
         if not material or not 1 <= int(count) <= 20 or not 0 < float(grams) <= 10000:
