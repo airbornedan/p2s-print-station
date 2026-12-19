@@ -56,7 +56,7 @@ The **Filament** tab (LAN only) lists every spool, loaded or on the shelf, with 
 
 ## Purge bin
 
-The station estimates how full the bin under the purge chute is: each print start adds `purge_start_g` (1 g), each tray change during a print `purge_change_g` (0.6 g). It alerts at 80% and at every print start once full. Set `purge_bin_capacity_g`, or leave it 0 and, the first time the bin is full, tap **Emptied, it was full** (or `POST /api/purge-bin/emptied` with `{"full": true}`): the count becomes the capacity. Until then it reminds you every 10 prints. `GET /api/purge-bin` shows the count.
+The station counts purge blobs in the bin under the chute: one per print start and per tray change during a print, two when the material type changes (PLA to PETG, including a start after a print in another type). At `purge_bin_capacity_blobs` (200) it asks you at each print start to check the bin. When it is full, tap **Emptied, it was full** (or `POST /api/purge-bin/emptied` with `{"full": true}`): the count becomes the capacity, with alerts at 80% and at every start once full. **Emptied** just resets the count. `GET /api/purge-bin` shows blobs, and grams at `purge_blob_g` (0.29 g) each.
 
 ## Remote monitoring (optional)
 

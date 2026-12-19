@@ -116,8 +116,8 @@ _prime_check = PrimeCheck(os.path.join(siteconf.path("state_dir"), "prime_check"
                           roi=tuple(siteconf.get("prime_check_roi")),
                           threshold=float(siteconf.get("prime_check_threshold")), on_fail=_prime_failed)
 _purge_bin = PurgeBin(os.path.join(siteconf.path("state_dir"), "purge_bin.json"), _ntfy,
-                      start_g=float(siteconf.get("purge_start_g")), change_g=float(siteconf.get("purge_change_g")),
-                      capacity_g=float(siteconf.get("purge_bin_capacity_g")),
+                      blob_g=float(siteconf.get("purge_blob_g")),
+                      capacity_blobs=int(siteconf.get("purge_bin_capacity_blobs")),
                       actions=[{"label": "Emptied", "kind": "post", "url": _purge_url},
                                {"label": "Emptied, it was full", "kind": "post", "url": _purge_url + "?full=1"}])
 

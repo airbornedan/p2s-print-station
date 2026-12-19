@@ -1,8 +1,9 @@
-"""Purge-bin fill estimate: counts purges from the printer's reports and warns before the bin overflows.
+"""Purge-bin fill estimate in blobs: counts purges from the printer's reports and warns before the bin overflows.
 
-Every print starts with a filament load and purge; every tray change during a print flushes again.
-Grams per purge are estimates (`purge_start_g`, `purge_change_g`). The bin's capacity is
-`purge_bin_capacity_g`, or learned: emptying a full bin with `full=True` records the count as the capacity.
+One blob per print start and per tray change during a print; two when the material type changes (PLA to PETG,
+including a start after a print in another type). Tray types come from the AMS report.
+Capacity: `purge_bin_capacity_blobs`, or learned: emptying a full bin with `full=True` records the count.
+Until learned, the configured capacity is a check point: an alert at each print start asks you to look.
 Fed the raw incremental MQTT reports, like JobAlerts. Alerts go to `notify(message, priority, actions)`.
 """
 import json
@@ -12,26 +13,31 @@ import time
 
 RUNNING, PAUSED = 'RUNNING', 'PAUSE'
 NO_TRAY = ('255', '', None)
+FIELDS = dict(blobs=0, starts=0, changes=0, type_changes=0, since=0.0, learned_blobs=0, warned=False,
+              last_type=None)
 
 
 class PurgeBin:
-    def __init__(self, path, notify, start_g=1.0, change_g=0.6, capacity_g=0, warn=0.8,
-                 actions=(), clock=time.time):
+    def __init__(self, path, notify, blob_g=0.29, capacity_blobs=200, warn=0.8, actions=(), clock=time.time):
         self.path, self.notify, self.clock = path, notify, clock
-        self.start_g, self.change_g, self.capacity_g, self.warn = start_g, change_g, capacity_g, warn
+        self.blob_g, self.capacity_blobs, self.warn = blob_g, capacity_blobs, warn
         self.actions = list(actions)      # buttons offered with each alert (e.g. "Emptied")
         self.lock = threading.Lock()
         self.state_seen = None            # last gcode_state; None until the first report
         self.tray = None                  # last loaded tray
-        self.d = dict(grams=0.0, starts=0, changes=0, since=clock(), learned_g=0, warned=False)
+        self.types = {}                   # tray index (str) -> material type, from AMS reports
+        self.start_pending = False        # a start was counted; its first tray decides a type change
+        self.d = dict(FIELDS, since=clock())
         try:
             with open(path) as f:
-                self.d.update(json.load(f))
+                saved = json.load(f)
+            if 'blobs' in saved:          # older gram-based files start fresh
+                self.d.update({k: v for k, v in saved.items() if k in FIELDS})
         except (OSError, ValueError):
             pass
 
     def capacity(self):
-        return self.capacity_g or self.d['learned_g'] or 0
+        return self.d['learned_blobs'] or self.capacity_blobs
 
     def _save(self):
         tmp = self.path + '.tmp'
@@ -43,55 +49,96 @@ class PurgeBin:
     def status(self):
         with self.lock:
             cap = self.capacity()
-            return dict(self.d, capacity_g=cap, fraction=round(self.d['grams'] / cap, 3) if cap else None)
+            return dict(self.d, capacity_blobs=cap, learned=bool(self.d['learned_blobs']),
+                        grams=round(self.d['blobs'] * self.blob_g, 1),
+                        fraction=round(self.d['blobs'] / cap, 3) if cap else None)
 
-    def _add(self, grams, what):
-        self.d['grams'] = round(self.d['grams'] + grams, 2)
+    def _add(self, n, what):
+        self.d['blobs'] += n
         self.d[what] += 1
         self._save()
-        cap = self.capacity()
-        if not cap:                                           # not calibrated: a reminder every 10 prints
-            if what == 'starts' and self.d['starts'] % 10 == 0:
-                self.notify('Purge bin: %d prints since it was emptied. When you empty it, tap "Emptied", or '
-                            '"Emptied, it was full" if it was full (that sets its capacity).' % self.d['starts'],
-                            3, self.actions)
+
+    def _alert(self):
+        """At each print start (and once at the early-warning mark when the capacity is learned)."""
+        cap, n = self.capacity(), self.d['blobs']
+        if not cap:
             return
-        frac = self.d['grams'] / cap
-        if frac >= 1 and what == 'starts':
-            self.notify('Purge bin is probably full (%.0f of %.0f g): empty it before purge blobs land on the plate.'
-                        % (self.d['grams'], cap), 5, self.actions)
-        elif frac >= self.warn and not self.d['warned']:
+        if not self.d['learned_blobs']:
+            if n >= cap:
+                self.notify('Purge bin: about %d blobs since it was emptied. Check how full it is; if full, tap '
+                            '"Emptied, it was full" (that sets its capacity).' % n, 4, self.actions)
+            return
+        if n >= cap:
+            self.notify('Purge bin is probably full (%d of %d blobs): empty it before purge blobs land on the plate.'
+                        % (n, cap), 5, self.actions)
+        elif n >= self.warn * cap and not self.d['warned']:
             self.d['warned'] = True
             self._save()
-            self.notify('Purge bin about %d%% full (%.0f of %.0f g).' % (frac * 100, self.d['grams'], cap),
-                        4, self.actions)
+            self.notify('Purge bin about %d%% full (%d of %d blobs).' % (n * 100 // cap, n, cap), 4, self.actions)
+
+    def _read_types(self, ams):
+        for unit in ams.get('ams') or []:
+            for t in unit.get('tray') or []:
+                try:
+                    idx = str(int(unit['id']) * 4 + int(t['id']))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if t.get('tray_type'):
+                    self.types[idx] = t['tray_type']
+
+    def _type_of(self, tray):
+        """Material type of a tray, or None if unknown."""
+        return self.types.get(tray)
+
+    def _loaded(self, tray):
+        """A tray was loaded for printing: count a type change against the last purged type."""
+        typ = self._type_of(tray)
+        if typ and self.d['last_type'] and typ != self.d['last_type']:
+            self._add(1, 'type_changes')
+        if typ:
+            self.d['last_type'] = typ
+            self._save()
 
     def observe(self, p):
         with self.lock:
+            ams = p.get('ams') if isinstance(p.get('ams'), dict) else {}
+            self._read_types(ams)
             state = p.get('gcode_state', self.state_seen)
-            tray = (p.get('ams') or {}).get('tray_now') if isinstance(p.get('ams'), dict) else None
+            tray = ams.get('tray_now')
             was, self.state_seen = self.state_seen, state
             if was is None:                                   # first report after a restart: adopt silently
                 if tray not in NO_TRAY:
                     self.tray = tray
                 return
-            if state == RUNNING and was not in (RUNNING, PAUSED):
-                self._add(self.start_g, 'starts')
-                self.tray = None                              # the start's load is part of the start purge
-            if tray is not None:
-                if tray not in NO_TRAY and self.tray not in NO_TRAY and tray != self.tray \
-                        and state in (RUNNING, PAUSED):
-                    self._add(self.change_g, 'changes')
-                if tray not in NO_TRAY:
-                    self.tray = tray
+            started = state == RUNNING and was not in (RUNNING, PAUSED)
+            if started:
+                self._add(1, 'starts')
+                self.tray, self.start_pending = None, True    # the start's load is part of the start purge
+            if tray is not None and tray not in NO_TRAY:
+                if self.start_pending:
+                    self.start_pending = False
+                    self._loaded(tray)
+                elif self.tray not in NO_TRAY and tray != self.tray and state in (RUNNING, PAUSED):
+                    self._add(1, 'changes')
+                    self._loaded(tray)
+                self.tray = tray
+            if started:
+                self._alert()
+            elif self.d['learned_blobs']:
+                self._alert_early()
+
+    def _alert_early(self):
+        cap, n = self.capacity(), self.d['blobs']
+        if cap and self.warn * cap <= n < cap and not self.d['warned']:
+            self._alert()
 
     def emptied(self, full=False):
         """Reset the count. full=True: the bin was full, so the count becomes the learned capacity."""
         with self.lock:
             msg = 'Purge bin count reset.'
-            if full and self.d['grams'] > 0:
-                self.d['learned_g'] = self.d['grams']
-                msg = 'Purge bin capacity set to %.0f g; count reset.' % self.d['grams']
-            self.d.update(grams=0.0, starts=0, changes=0, since=self.clock(), warned=False)
+            if full and self.d['blobs'] > 0:
+                self.d['learned_blobs'] = self.d['blobs']
+                msg = 'Purge bin capacity set to %d blobs; count reset.' % self.d['blobs']
+            self.d.update(blobs=0, starts=0, changes=0, type_changes=0, since=self.clock(), warned=False)
             self._save()
             return msg

@@ -19,9 +19,8 @@ delete_timelapse = true   # empty the USB stick's /timelapse folder at each new 
 stick_max_age_days = 5    # delete print files older than this from the USB stick (running job kept)
 phone_alerts = true       # ntfy pushes; needs ntfy_topic_file too
 # notify_url = "http://127.0.0.1:8085/send"   # optional: POST alerts as JSON {title, text, priority, sender} here first; ntfy.sh if it fails
-# purge_bin_capacity_g = 0   # purge-bin estimate; 0 = learn it from "Emptied, it was full"
-# purge_start_g = 1.0        # grams per print start
-# purge_change_g = 0.6       # grams per tray change during a print
+# purge_bin_capacity_blobs = 200   # purge-bin check point; "Emptied, it was full" records the real capacity
+# purge_blob_g = 0.29              # grams per purge blob (grams readout only)
 # prime_check = "observe"    # off / observe / pause; see README "Prime-line check"
 # prime_check_roi = [0.74, 0.70, 0.84, 0.87]   # load line: front edge, X 100-140
 # prime_check_threshold = 5.0

@@ -33,9 +33,8 @@ DEFAULTS = {
     "notify_url": ("", None),           # optional: POST alerts as JSON to your own service first; ntfy.sh is the fallback
     "stall_minutes": (20, None),
     "alert_on_start": (True, None),     # phone alert when a job starts (off if you only start jobs yourself)
-    "purge_start_g": (1.0, None),       # purge-bin estimate: grams per print start (load + purge), per tray change
-    "purge_change_g": (0.6, None),
-    "purge_bin_capacity_g": (0, None),  # 0 = learn it: "Emptied, it was full" records the count as the capacity
+    "purge_blob_g": (0.29, None),       # purge-bin estimate: grams per purge blob (for the grams readout)
+    "purge_bin_capacity_blobs": (200, None),  # check point until "Emptied, it was full" records the real capacity
     "prime_check": ("observe", None),   # off / observe (save frames + score) / pause (pause when no line is seen)
     "prime_check_roi": ([0.74, 0.70, 0.84, 0.87], None),   # line's region in the camera picture (fractions x0 y0 x1 y1)
     "prime_check_threshold": (5.0, None),  # changed pixels per thousand in the region; below = no line
