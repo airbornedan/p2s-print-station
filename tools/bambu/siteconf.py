@@ -15,7 +15,6 @@ DEFAULTS = {
     "access_code": ("", "P2S_ACCESS_CODE"),
     "bambu_studio_conf": ("~/.config/BambuStudio/BambuStudio.conf", None),
     "port": (8078, "PRINT_STATION_PORT"),
-    "remote_port": (8079, "PRINT_STATION_REMOTE_PORT"),
     "inbox": ("~/print_inbox", "PRINT_INBOX"),
     "work_dir": ("~/.local/share/print_station/work", None),
     "state_dir": ("~/.local/state/print_station", None),
@@ -41,11 +40,6 @@ DEFAULTS = {
     "delete_timelapse": (True, None),   # empty the USB stick's /timelapse at each new job
     "stick_max_age_days": (5, None),    # delete print files older than this from the USB stick
     "phone_alerts": (True, None),       # ntfy pushes on/off (the topic file must exist too)
-    "remote_admin": ("root@203.0.113.10", None),
-    "tunnel_target": ("tunnel@example.com", None),
-    "tunnel_key": ("~/.ssh/id_tunnel", None),
-    "status_target": ("printer-status@203.0.113.10", None),
-    "status_key": ("~/.ssh/printer_status", None),
     "mobile_enabled": (False, "PRINT_MOBILE_ENABLED"),
     "mobile_origin": ("https://print.example.com", "PRINT_MOBILE_ORIGIN"),
     "filament_overrides": ({}, None),   # {filament profile: {slicer key: value}}, applied on every slice

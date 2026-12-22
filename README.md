@@ -6,9 +6,9 @@ LAN web page for a Bambu Lab P2S: watch, pause, stop, skip parts, cameras. No Ba
 
 Slicing and starting prints are command-line tools in `tools/bambu`: `slice.py` (stops on slicer warnings), `upload.py`, `start.py`.
 
-Optional: remote monitoring through your web server, a phone app (status, AMS, camera), public JSON status.
+Optional: a remote viewer through your web server (status, AMS, camera).
 
-**Caveats:** unofficial; firmware updates may break it. Flask's dev server: keep it on the LAN or behind the remote layer. Print control needs the printer in LAN + Developer mode.
+**Caveats:** unofficial; firmware updates may break it. Flask's dev server: keep it on the LAN (the remote viewer is a separate read-only app). Print control needs the printer in LAN + Developer mode.
 
 ## Needs
 
@@ -58,27 +58,9 @@ The **Filament** tab (LAN only) lists every spool, loaded or on the shelf, with 
 
 The station counts purge blobs in the bin under the chute: one per print start and per tray change during a print, two when the material type changes (PLA to PETG, including a start after a print in another type). At `purge_bin_capacity_blobs` (200) it asks you at each print start to check the bin. When it is full, tap **Emptied, it was full** (or `POST /api/purge-bin/emptied` with `{"full": true}`): the count becomes the capacity, with alerts at 80% and at every start once full. **Emptied** just resets the count. `GET /api/purge-bin` shows blobs, and grams at `purge_blob_g` (0.29 g) each.
 
-## Remote monitoring (optional)
+## Remote viewer (optional)
 
-Timed, password-protected `https://<server>/printer/` via reverse SSH tunnel. Remote can monitor, pause, resume, stop and skip parts.
-
-Server (Apache):
-1. `a2enmod proxy proxy_http headers`; add `IncludeOptional /etc/apache2/printer-remote/*.conf` to the HTTPS vhost.
-2. `remote/printer-remote-ctl` → `/usr/local/sbin/`; cron: `* * * * * root /usr/local/sbin/printer-remote-ctl expire`.
-3. `htpasswd -c /etc/apache2/.htpasswd-printer <user>`.
-4. Key-only `tunnel` account, limited to `PermitListen 127.0.0.1:8079`. Station host's key for `remote_admin`.
-
-Station host: install `remote/print-remote-tunnel.service` as a user unit; link `remote/printer_remote.py` as `printer-remote`.
-
-```
-printer-remote on 2      # open 2 hours
-printer-remote allow <ip|any>
-printer-remote off
-```
-
-**JSON status:** while remote is on, the station pushes a sanitized snapshot every 5 min. Server: key-only `printer-status` account with forced command `python3 json_status/receive.py` (plus `schema.py`), writable `/var/lib/printer-status`; serve `json_status/status.php`.
-
-**Phone app:** see `print_station/mobile/README.md`.
+Read-only status, AMS and camera in a browser or on a phone: see `print_station/mobile/README.md`.
 
 ## Plate sides
 
@@ -89,8 +71,7 @@ Optional. Paint 1–6 dots (silver with a red center) along each plate side's le
 From `print_station/`:
 
 ```
-python -m unittest test_link_policy test_gcodecheck test_slicecheck test_settings test_stick_cleanup test_plate_centre test_printer_stage test_alert_route test_purge_bin test_prime_check test_filament mobile.test_mobile mobile.test_push
-(cd json_status && python -m unittest discover -p 'test_*.py')
+python -m unittest test_link_policy test_gcodecheck test_slicecheck test_settings test_stick_cleanup test_plate_centre test_printer_stage test_alert_route test_purge_bin test_prime_check test_filament test_status_schema mobile.test_mobile mobile.test_push
 ```
 
 ## License

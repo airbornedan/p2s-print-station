@@ -3,7 +3,7 @@ import os
 import sys
 import threading
 import time
-from json_status.schema import clean
+from status_schema import clean
 from printer_stage import stage_label
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools', 'bambu'))
 from p2s import tray_clear  # noqa: E402
@@ -58,7 +58,7 @@ class StatusCache:
     def snapshot(self):
         with self.lock:
             doc = clean(dict(self.data, generated_at_unix=self.clock()))
-            # Private mobile-only field; never change the public JSON schema.
+            # Private mobile-only field; not part of the cleaned schema.
             doc['filename'] = self.data.get('filename')
             clear = {(s.get('unit'), s.get('slot_index')): s.get('clear') for s in self.data.get('ams', [])}
             for s in doc['ams']:

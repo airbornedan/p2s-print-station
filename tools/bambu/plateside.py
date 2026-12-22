@@ -1,4 +1,4 @@
-"""Which plate side is on the bed: counts the red-centered dots on its front edge in a chamber-camera frame.
+"""Which plate side is on the bed: counts the red-centered dots on its left edge in a chamber-camera frame.
 
     python plateside.py [frame.jpg]     # no file: grabs a frame from the camera where the bed is
     python plateside.py --read           # homes, lowers the bed to the reading height, then reads

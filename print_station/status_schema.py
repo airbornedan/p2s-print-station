@@ -1,4 +1,4 @@
-"""Allowlisted public status. Reused at the upload boundary."""
+"""Allowlisted status fields for the remote viewer."""
 import math
 import re
 

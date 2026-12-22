@@ -1,4 +1,4 @@
-"""plateside.count on a synthetic frame: N red-centered dots in a row at the front-left edge."""
+"""plateside.count on a synthetic frame: N red-centered dots in a row at the left edge."""
 import unittest
 
 from PIL import Image, ImageDraw

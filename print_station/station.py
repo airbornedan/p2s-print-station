@@ -3,9 +3,8 @@
 Monitor (status, cameras, pause/resume/stop/light, skip part) and Settings. Prints are sliced and sent from tools/bambu.
 Control commands need the printer in LAN + Developer mode; pass the code:
     P2S_ACCESS_CODE=<lan code> python3 station.py
-then open http://<this-box>:8078/ on the LAN. Port 8079 (localhost only) is the remote listener for
-the web-server tunnel: everything arriving there is treated as remote (see remote/printer_remote.py).
-Site settings (printer IP, paths, remote hosts) come from config.toml; see tools/bambu/siteconf.py.
+then open http://<this-box>:8078/ on the LAN.
+Site settings (printer IP, paths) come from config.toml; see tools/bambu/siteconf.py.
 
 A single long-lived MQTT client keeps the latest report in memory, so the page polls a
 local endpoint and never waits on the printer.
@@ -28,13 +27,9 @@ import parts as plate_parts
 from stick_cleanup import StickCleanup
 import settings as site_settings
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "remote"))
-import printer_remote  # noqa: E402
-
 from flask import Flask, jsonify, request, Response  # noqa: E402
 
 PORT = siteconf.get("port")
-REMOTE_PORT = siteconf.get("remote_port")   # tunnel target; always remote
 
 # ---- live printer state, kept fresh by one persistent MQTT client -------------------------
 
@@ -287,7 +282,7 @@ def _log_redacted(pipe):
         print("camera:", text.replace(code, "***").replace(quote(code, safe=""), "***") if code else text, file=sys.stderr, flush=True)
 
 
-# One reader serves every viewer at the local page's rate; remote and mobile viewers take 1 fps from it.
+# One reader serves every viewer at the local page's rate; mobile viewers take 1 fps from it.
 def _webcam_reader():
     url = siteconf.get("webcam_url")
     parsed = urlparse(url)
@@ -315,20 +310,6 @@ if siteconf.get("mobile_enabled"):
 
 app = Flask(__name__)
 
-# ---- remote access (<server>/printer/, switched by remote/printer_remote.py) ----------------
-# The droplet's Apache checks the IP allowlist and password and sets X-Print-Remote. Remote
-# viewers get monitor + pause/resume/stop/skip part/light only; everything else stays LAN-only.
-REMOTE_OK = {("GET", "/"), ("GET", "/cam.mjpeg"), ("GET", "/api/camera-health"), ("GET", "/api/status"), ("GET", "/api/remote"),
-             ("POST", "/api/remote/extend"), ("POST", "/api/control/pause"), ("POST", "/api/control/resume"),
-             ("POST", "/api/control/stop"), ("POST", "/api/skip"), ("POST", "/api/control/light_on"), ("POST", "/api/control/light_off")}
-
-
-def _is_remote():
-    # The tunnel lands on REMOTE_PORT, so anything there is remote whatever headers it carries
-    # (a process on the droplet can reach the tunnel without going through Apache).
-    return request.environ.get("SERVER_PORT") == str(REMOTE_PORT) or request.headers.get("X-Print-Remote") == "1"
-
-
 @app.before_request
 def _same_origin_only():
     """Refuse posts from other sites' pages (a browser on the LAN can be made to post here).
@@ -336,44 +317,14 @@ def _same_origin_only():
     origin = request.headers.get("Origin")
     if request.method != "POST" or not origin:
         return None
-    hosts = {request.host, request.headers.get("X-Forwarded-Host", "").split(",")[0].strip()}
-    if urlparse(origin).netloc not in hosts:
+    if urlparse(origin).netloc != request.host:
         return jsonify({"ok": False, "error": "cross-site request refused"}), 403
     return None
 
 
-@app.before_request
-def _remote_gate():
-    if not _is_remote():
-        return None
-    if not printer_remote.is_on():
-        return jsonify({"ok": False, "error": "remote access is off"}), 403
-    # Apache appends the real client IP last; re-check it against the allowlist.
-    client = request.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
-    allowed = printer_remote.allowed_ips()
-    if "any" not in allowed and client not in allowed:
-        return jsonify({"ok": False, "error": "address not allowed"}), 403
-    if (request.method, request.path) not in REMOTE_OK:
-        return jsonify({"ok": False, "error": "not available remotely"}), 403
-    return None
-
-
-@app.get("/api/remote")
-def api_remote():
-    return jsonify({"remote": _is_remote(), "expires": printer_remote.expires()})
-
-
-@app.post("/api/remote/extend")
-def api_remote_extend():
-    try:
-        return jsonify({"ok": True, "expires": printer_remote.extend(1)})
-    except Exception as e:
-        return jsonify({"ok": False, "error": str(e)}), 502
-
-
 @app.get("/cam.mjpeg")
 def cam_mjpeg():
-    """?src=bambu (printer camera, default) or webcam. Remote viewers get one full-size frame a second."""
+    """?src=bambu (printer camera, default) or webcam."""
     import uuid
     source = request.args.get("src", "bambu")
     if source not in ("bambu", "webcam"):
@@ -383,27 +334,14 @@ def cam_mjpeg():
         key = _cameras.acquire(owner, source)
     except ValueError:
         return jsonify(error="Too many viewers"), 429
-    gen = _cameras.frames(key, owner, fps=1 if _is_remote() else (10 if source == "bambu" else 5), auto_renew=True)
+    gen = _cameras.frames(key, owner, fps=10 if source == "bambu" else 5, auto_renew=True)
     return Response(gen, mimetype="multipart/x-mixed-replace; boundary=frame")
-
-
-@app.get("/api/snapshot")
-def api_snapshot():
-    """Raw job and AMS fields with their observation times, for the droplet's JSON status (LAN only:
-    not in REMOTE_OK). The publisher reads this instead of opening its own printer connection."""
-    keys = ("gcode_state", "mc_percent", "mc_remaining_time", "layer_num", "total_layer_num")
-    with _lock:
-        p = _state["print"]
-        live = _state["connected"]
-        return jsonify({"connected": live, "values": {k: p.get(k) for k in keys},
-                        "ams": (p.get("ams") or {}).get("ams") or [],
-                        "observed": _state["updated"] or None, "ams_observed": _state["ams_updated"] or None})
 
 
 @app.get("/api/camera-frame")
 def api_camera_frame():
-    """One fresh printer-camera JPEG from the shared reader, for tools/bambu/cam.py (LAN only: not in
-    REMOTE_OK). The printer camera takes one connection; a tool opening its own drops every viewer."""
+    """One fresh printer-camera JPEG from the shared reader, for tools/bambu/cam.py (LAN only).
+    The printer camera takes one connection; a tool opening its own drops every viewer."""
     try:
         return Response(_cameras.frame(timeout=150), mimetype="image/jpeg")
     except TimeoutError as e:
@@ -626,11 +564,11 @@ def _recording_on(p):
     return (p.get("ipcam") or {}).get("ipcam_record") == "enable"
 
 
-# ---- Settings tab (LAN only: not in REMOTE_OK, so the remote listener refuses these) ----
+# ---- Settings tab (LAN only) ----
 def _settings_view():
     fields = [{"key": k, "label": label, "type": "bool" if typ is bool else "int", "min": lo, "max": hi,
                "help": hlp, "value": siteconf.get(k)} for k, label, typ, lo, hi, hlp in site_settings.FIELDS if k != "phone_alerts"]
-    return {"fields": fields, "remote": {"on": printer_remote.is_on(), "status": printer_remote.status()}}
+    return {"fields": fields}
 
 
 def _printer_configured():
@@ -647,7 +585,7 @@ def api_purge_bin():
     return jsonify(_purge_bin.status())
 
 
-# ---- filament inventory (LAN only: not in REMOTE_OK) ----
+# ---- filament inventory (LAN only) ----
 @app.get("/api/filament")
 def api_filament():
     return jsonify(dict(_filament.status(), summary=_filament.summary()))
@@ -684,8 +622,7 @@ def api_filament_update(sid):
 @app.post("/api/filament/assign")
 def api_filament_assign():
     # JSON from the station page; the notices service presses from loopback with X-Via and query arguments.
-    via_notices = (request.headers.get("X-Via") == "notices" and request.remote_addr in ("127.0.0.1", "::1")
-                   and not _is_remote())
+    via_notices = (request.headers.get("X-Via") == "notices" and request.remote_addr in ("127.0.0.1", "::1"))
     if not via_notices and not request.is_json:
         return jsonify(ok=False, error="JSON required."), 400
     d = request.get_json(silent=True) or request.args
@@ -701,8 +638,7 @@ def api_filament_assign():
 @app.post("/api/purge-bin/emptied")
 def api_purge_bin_emptied():
     # A browser form can't send JSON cross-site; the notices service presses from loopback with X-Via.
-    via_notices = (request.headers.get("X-Via") == "notices" and request.remote_addr in ("127.0.0.1", "::1")
-                   and not _is_remote())
+    via_notices = (request.headers.get("X-Via") == "notices" and request.remote_addr in ("127.0.0.1", "::1"))
     if not via_notices and not request.is_json:
         return jsonify(ok=False, error="JSON required."), 400
     full = request.args.get("full") == "1" or bool((request.get_json(silent=True) or {}).get("full"))
@@ -790,26 +726,7 @@ def api_settings_save():
     return jsonify({"ok": True, **_settings_view()})
 
 
-@app.post("/api/settings/remote")
-def api_settings_remote():
-    action = (request.get_json(force=True) or {}).get("action")
-    try:
-        if action == "on":
-            printer_remote.on(4)
-        elif action == "allow":
-            printer_remote.allow()
-        elif action == "extend":
-            printer_remote.extend(1)
-        elif action == "off":
-            printer_remote.off()
-        else:
-            return jsonify({"ok": False, "error": "unknown action"}), 400
-    except Exception as e:
-        return jsonify({"ok": False, "error": str(e), **_settings_view()}), 502
-    return jsonify({"ok": True, **_settings_view()})
-
-
-# ---- plate wear map (tools/bambu/platemap.py; LAN only: not in REMOTE_OK) ----
+# ---- plate wear map (tools/bambu/platemap.py; LAN only) ----
 
 @app.get("/api/platemap")
 def platemap_summary():
@@ -835,9 +752,7 @@ def platemap_png(side):
 
 @app.get("/")
 def index():
-    if _is_remote():
-        page = PAGE.replace("<body>", '<body class="remote">', 1)
-    elif not _printer_configured():
+    if not _printer_configured():
         page = PAGE.replace("<body>", '<body class="needs-setup">', 1)
         page = page.replace('data-tab="settings">Settings', 'data-tab="settings">Set up printer', 1)
     else:
@@ -922,18 +837,7 @@ select,input[type=text]{width:100%;font:inherit;color:var(--fg);background:#1115
        border-radius:8px;padding:9px 10px}
 select option{background:#c9d0d8;color:#11151b}select option:checked{background:#11151b;color:var(--fg)}
 .warn{color:var(--warn);font-size:13px}.ok{color:var(--run);font-size:13px}
-.remotebar{display:none;align-items:center;gap:12px;padding:8px 16px;background:#2b2414;border-bottom:1px solid var(--line)}
-.remote .remotebar{display:flex}
-.remote .lanonly{display:none!important}
 .camhead .seg button{padding:7px 12px;flex:none}
-.remotecams{display:none;gap:14px;grid-template-columns:1fr 1fr;margin-bottom:14px}
-.remote .remotecams{display:grid}
-@media(max-width:820px){.remotecams{grid-template-columns:1fr}}
-.remote main,.remote .statusbar{max-width:none}
-.remote .monitor{grid-template-columns:1fr}
-.remote .monitor .cam{display:none}
-.remote .monitor .right{flex-direction:row;flex-wrap:wrap}
-.remote .monitor .right>.card{flex:1 1 300px}
 .zoomable{cursor:zoom-in}
 .zoom{position:fixed;inset:0;background:#000;z-index:50;display:none}
 .zoom.on{display:block}
@@ -959,14 +863,12 @@ table.fil td,table.fil th{padding:5px 6px;border-bottom:1px solid var(--line)}ta
   <span class="dot" id="link"></span><h1>Print station</h1>
   <nav class="tabs">
     <button class="tab-btn on" data-tab="monitor">Monitor</button>
-    <button class="tab-btn lanonly" data-tab="plates">Plates</button>
-    <button class="tab-btn lanonly" data-tab="filament">Filament</button>
-    <button class="tab-btn lanonly" data-tab="settings">Settings</button>
+    <button class="tab-btn" data-tab="plates">Plates</button>
+    <button class="tab-btn" data-tab="filament">Filament</button>
+    <button class="tab-btn" data-tab="settings">Settings</button>
   </nav>
   <span class="muted" id="linktxt"></span>
 </header>
-<div class="remotebar"><span>Remote view · monitor, pause, skip part and stop only</span>
-  <span class="muted" id="remleft"></span><button id="extend">Extend 1 h</button></div>
 <div class="statusbar">
   <div class="card status">
     <div class="job"><span class="state" id="state">—</span><span class="file" id="file"></span></div>
@@ -979,16 +881,6 @@ table.fil td,table.fil th{padding:5px 6px;border-bottom:1px solid var(--line)}ta
 </div>
 <main>
   <section class="panel" id="panel-monitor">
-    <div class="remotecams">
-      <div class="card">
-        <div class="camhead"><span class="muted">Printer camera</span><span class="cambtns" id="rlightslot"></span></div>
-        <div class="camwrap"><img id="rcam-bambu" class="zoomable" alt="printer camera"><div class="camoff" id="rcamoff-bambu">Printer camera needs LAN + Developer mode and the current access code.</div></div>
-      </div>
-      <div class="card">
-        <div class="camhead"><span class="muted">Webcam</span></div>
-        <div class="camwrap"><img id="rcam-webcam" class="zoomable" alt="webcam"><div class="camoff" id="rcamoff-webcam">Webcam unavailable or busy (another viewer).</div></div>
-      </div>
-    </div>
     <div class="monitor">
       <div class="card cam">
         <div class="camhead">
@@ -1013,7 +905,7 @@ table.fil td,table.fil th{padding:5px 6px;border-bottom:1px solid var(--line)}ta
             <button id="resume">Resume</button>
             <button id="stop" class="stop">Stop print</button>
           </div>
-          <div class="lanonly"><div class="muted" style="margin:14px 0 6px">Speed</div>
+          <div><div class="muted" style="margin:14px 0 6px">Speed</div>
           <div class="seg" id="speed">
             <button data-lvl="1">Silent</button>
             <button data-lvl="2">Normal</button>
@@ -1037,7 +929,7 @@ table.fil td,table.fil th{padding:5px 6px;border-bottom:1px solid var(--line)}ta
     </div>
   </section>
 
-  <section class="panel hidden lanonly" id="panel-plates">
+  <section class="panel hidden" id="panel-plates">
     <div class="card">
       <div class="muted" style="margin-bottom:10px">Plate wear: first layers on each 2 mm square, PETG counted twice. Back of the plate at the top, door at the bottom.</div>
       <div class="platemaps" id="platemaps"></div>
@@ -1045,7 +937,7 @@ table.fil td,table.fil th{padding:5px 6px;border-bottom:1px solid var(--line)}ta
     </div>
   </section>
 
-  <section class="panel hidden lanonly" id="panel-filament">
+  <section class="panel hidden" id="panel-filament">
     <div class="card">
       <div id="filsum" style="margin-bottom:12px"></div>
       <div id="filslots" class="slots" style="margin-bottom:14px"></div>
@@ -1062,7 +954,7 @@ table.fil td,table.fil th{padding:5px 6px;border-bottom:1px solid var(--line)}ta
     </div>
   </section>
 
-  <section class="panel hidden lanonly" id="panel-settings">
+  <section class="panel hidden" id="panel-settings">
     <div class="setup-grid">
       <div class="card">
         <h2>Printer connection</h2>
@@ -1096,15 +988,6 @@ table.fil td,table.fil th{padding:5px 6px;border-bottom:1px solid var(--line)}ta
         <div class="muted" style="margin-bottom:10px">Station settings · saved to config.toml</div>
         <div id="setfields"></div>
         <div class="muted" id="setmsg"></div>
-      </div>
-      <div class="card">
-        <div class="muted" style="margin-bottom:10px">Remote access (&lt;server&gt;/printer/)</div>
-        <div id="remstatus">—</div>
-        <div class="setbtns">
-          <button data-remote="on">On 4 h</button><button data-remote="allow">Allow latest relay login</button>
-          <button data-remote="extend">Extend 1 h</button><button class="stop" data-remote="off">Off</button>
-        </div>
-        <div class="muted" id="remmsg"></div>
       </div>
     </div>
     <div class="setup-grid">
@@ -1248,7 +1131,7 @@ function setSrc(src,note){camSrc=src; try{localStorage.setItem('camsrc',src);}ca
   document.querySelectorAll('#camsrc button').forEach(b=>b.classList.toggle('on',b.dataset.src===src));
   $('camlabel').textContent=note||camNames[src];}
 // Streams end after 10 minutes (the station enforces it too) and pause while the tab is hidden.
-const CAM_LIMIT=600000; let camTimer=null, camHidden=false, rcamOn=false, rcamTimer=null;
+const CAM_LIMIT=600000; let camTimer=null, camHidden=false;
 function camPaused(off,again,why,retryIn){off.style.display='flex';off.textContent=(why||'Camera paused after 10 minutes.')+' ';
   const b=document.createElement('button');
   b.addEventListener('click',e=>{e.stopPropagation();again();});off.appendChild(b);camCooldown(b,retryIn||0);}
@@ -1271,16 +1154,12 @@ $('camtoggle').addEventListener('click',()=>camOn?camStop():camStart());
 // A stopped camera gets a manual reconnect; one still starting gets a note (the printer camera can take a minute).
 const NOT_RESPONDING='Camera not responding.', STARTING='Starting camera (can take a minute)…';
 function camWait(off,h){if(h.state!=='live'&&h.frame_age_seconds===null){off.style.display='flex';off.textContent=STARTING;}}
-setInterval(async()=>{if(document.hidden||!(camOn||rcamOn))return;
+setInterval(async()=>{if(document.hidden||!camOn)return;
   try{const h=await (await fetch('api/camera-health')).json();
-    if(document.body.classList.contains('remote')){
-      if(rcamOn)['bambu','webcam'].forEach(src=>{if(!$('rcam-'+src).getAttribute('src'))return;
-        if(h[src].state==='stopped'){$('rcam-'+src).src='';camPaused($('rcamoff-'+src),rcamStart,NOT_RESPONDING,h[src].retry_in);}else camWait($('rcamoff-'+src),h[src]);});
-    }else if(camOn&&h[camSrc].state==='stopped'){camStop();$('camtoggle').textContent='Start';camPaused($('camoff'),camStart,NOT_RESPONDING,h[camSrc].retry_in);}
+    if(camOn&&h[camSrc].state==='stopped'){camStop();$('camtoggle').textContent='Start';camPaused($('camoff'),camStart,NOT_RESPONDING,h[camSrc].retry_in);}
     else if(camOn)camWait($('camoff'),h[camSrc]);
   }catch(e){}},5000);
 document.addEventListener('visibilitychange',()=>{
-  if(document.body.classList.contains('remote'))return;
   if(document.hidden&&camOn){camStop();camHidden=true;}
   else if(!document.hidden&&camHidden)camStart();});
 
@@ -1291,7 +1170,7 @@ function showTab(name){
   if(name==='settings'){camStop();loadSettings();loadSetup();}
   else if(name==='plates'){camStop();loadPlates();}
   else if(name==='filament'){camStop();loadFilament();}
-  else if(!document.body.classList.contains('remote')){stopPreview();camStart();}
+  else{stopPreview();camStart();}
 }
 document.querySelectorAll('.tab-btn').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));
 // plates tab: one wear map per plate side
@@ -1417,7 +1296,6 @@ function showSettings(d){
     inp.addEventListener('change',()=>saveSetting(f.key, f.type==='bool'?inp.checked:inp.value));
     row.append(lab,inp); box.appendChild(row);
   }
-  $('remstatus').textContent='Remote: '+d.remote.status;
 }
 async function saveSetting(key,value){
   $('setmsg').textContent='Saving…';
@@ -1425,43 +1303,9 @@ async function saveSetting(key,value){
   const d=await r.json();
   if(d.ok){showSettings(d); $('setmsg').textContent='Saved.';} else {$('setmsg').textContent=d.error; loadSettings();}
 }
-document.querySelectorAll('[data-remote]').forEach(b=>b.addEventListener('click',async()=>{
-  $('remmsg').textContent='Working…';
-  const r=await fetch('/api/settings/remote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:b.dataset.remote})});
-  const d=await r.json();
-  if(d.remote)$('remstatus').textContent='Remote: '+d.remote.status;
-  $('remmsg').textContent=d.ok?'Done.':d.error;
-}));
 
 function swatch(a){return a.clear?'<span class="sw clear" title="clear"></span>':'<span class="sw" style="background:'+(a.color||'#444')+'"></span>';}
 function slotName(a){return (a.name||'empty')+(a.clear&&!/translucent|clear|transparent/i.test(a.name||'')?' (clear)':'');}
-// remote: time left until access closes, and a one-hour extension
-let remExp=0;
-async function remoteInfo(){try{remExp=(await (await fetch('api/remote')).json()).expires||0;}catch(e){}}
-function remTick(){if(!remExp)return; const s=Math.max(0,Math.round(remExp-Date.now()/1000));
-  $('remleft').textContent=s?('closes in '+Math.floor(s/3600)+'h '+String(Math.floor(s%3600/60)).padStart(2,'0')+'m'):'access closed';}
-$('extend').addEventListener('click',async e=>{e.target.disabled=true;
-  try{const r=await (await fetch('api/remote/extend',{method:'POST'})).json(); if(r.ok)remExp=r.expires;}catch(err){}
-  e.target.disabled=false; remTick();});
-if(document.body.classList.contains('remote')){remoteInfo().then(remTick); setInterval(remTick,15000); setInterval(remoteInfo,60000);}
-
-// remote: both cameras side by side, one full-size frame a second each
-function rcamStart(){rcamOn=true;clearTimeout(rcamTimer);rcamTimer=setTimeout(()=>rcamStop(true),CAM_LIMIT);
-  ['bambu','webcam'].forEach(src=>{$('rcamoff-'+src).style.display='none';$('rcam-'+src).src=camUrl(src);});}
-function rcamStop(paused){rcamOn=false;clearTimeout(rcamTimer);
-  ['bambu','webcam'].forEach(src=>{$('rcam-'+src).src='';
-    if(paused)camPaused($('rcamoff-'+src),rcamStart);});}
-function remoteCams(){
-  $('rlightslot').appendChild($('light'));
-  ['bambu','webcam'].forEach(src=>{const img=$('rcam-'+src), off=$('rcamoff-'+src);
-    img.addEventListener('load',()=>{off.style.display='none';});
-    img.addEventListener('error',()=>{if(!rcamOn||!img.getAttribute('src'))return; img.src='';
-      camPaused(off,rcamStart,NOT_RESPONDING);});});   // manual reconnect only
-  document.addEventListener('visibilitychange',()=>{if(document.hidden){if(rcamOn){rcamStop(false);rcamTimer='hidden';}}
-    else if(rcamTimer==='hidden')rcamStart();});
-  rcamStart();
-}
-
 // click a camera to fill the window; Esc or click again to return
 let zoomed=null, zoomHome=null;
 function zoomOpen(img){zoomClose(); zoomHome=img.parentNode; zoomed=img;
@@ -1472,11 +1316,9 @@ document.querySelectorAll('.zoomable').forEach(i=>i.addEventListener('click',()=
 $('zclose').addEventListener('click',zoomClose);
 document.addEventListener('keydown',e=>{if(e.key==='Escape')zoomClose();});
 $('zswitch').addEventListener('click',()=>{
-  if(document.body.classList.contains('remote')){
-    zoomOpen($(zoomed&&zoomed.id==='rcam-bambu'?'rcam-webcam':'rcam-bambu'));
-  }else{camSrc=camSrc==='bambu'?'webcam':'bambu'; camStart();}});
+  camSrc=camSrc==='bambu'?'webcam':'bambu'; camStart();});
 
-if(document.body.classList.contains('remote')) remoteCams(); else camStart();
+camStart();
 tick(); setInterval(tick,2000);
 </script>
 </body></html>"""
@@ -1485,8 +1327,6 @@ tick(); setInterval(tick,2000);
 if __name__ == "__main__":
     threading.Thread(target=_mqtt_loop, daemon=True).start()
     from werkzeug.serving import make_server
-    remote = make_server("127.0.0.1", REMOTE_PORT, app, threaded=True)
-    threading.Thread(target=remote.serve_forever, daemon=True).start()
     if siteconf.get("mobile_enabled"):
         from mobile.app import create_app
         mobile_app = create_app(_mobile_status, _cameras, devices=_mobile_devices, push=_mobile_push,
