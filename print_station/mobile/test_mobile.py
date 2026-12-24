@@ -19,10 +19,9 @@ class MobileTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.devices = Devices(Path(self.temp.name) / 'devices.sqlite')
-        self.cache = StatusCache()
         self.cameras = Mock()
         self.cameras.health.return_value = dict(state='off', running=False, frame_age_seconds=None)
-        self.app = create_app(self.cache, self.cameras, self.devices)
+        self.app = create_app(self.cameras, self.devices, read=dict(view=dict))
         self.app.testing = True
         self.client = self.app.test_client()
         self.csrf = None
@@ -62,7 +61,7 @@ class MobileTests(unittest.TestCase):
         self.assertIsNotNone(self.devices.enroll(second, 'phone'))
 
     def test_anonymous_status_camera_and_authentication_routes(self):
-        for path in ['/api/status', '/api/camera/a', '/api/camera-health', '/api/session']:
+        for path in ['/api/view', '/api/camera/a', '/api/camera-health', '/api/session']:
             self.assertEqual(self.request(path).status_code, 401)
         self.cameras.acquire.assert_not_called()
 
@@ -80,7 +79,7 @@ class MobileTests(unittest.TestCase):
         response = self.client.post('/api/enroll', base_url=ORIGIN,
                                     headers={'Origin': 'https://evil.example'}, json={})
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(self.client.get('/api/status', base_url='https://wrong.example').status_code, 400)
+        self.assertEqual(self.client.get('/api/view', base_url='https://wrong.example').status_code, 400)
 
     def test_device_checks_close_the_database(self):
         import os
@@ -88,14 +87,14 @@ class MobileTests(unittest.TestCase):
         fds = lambda: len(os.listdir('/proc/self/fd'))
         before = fds()
         for _ in range(300):
-            self.assertEqual(self.request('/api/status').status_code, 200)
+            self.assertEqual(self.request('/api/view').status_code, 200)
         self.assertLess(fds() - before, 5)
 
     def test_revocation(self):
         self.enroll()
         ident = self.devices.list()[0][0]
         self.devices.revoke(ident)
-        self.assertEqual(self.request('/api/status').status_code, 401)
+        self.assertEqual(self.request('/api/view').status_code, 401)
 
     def test_expiry_and_enrollment_rate_limit(self):
         now = [1000]
@@ -130,17 +129,81 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         response.close()
 
-    def test_mobile_filename_without_credentials_or_negative_remaining(self):
+
+class SharedPageTests(MobileTests):
+    """The page both servers share, as the away-from-home server sends it."""
+    def setUp(self):
+        super().setUp()
+        self.read = dict(view=lambda: dict(state='RUNNING'), filament=lambda: dict(summary='x', spools=[], slots={}),
+                         plates=lambda: dict(sides=[], no_print={}), plate_png=lambda side: b'png')
+        self.app = create_app(self.cameras, self.devices, read=self.read)
+        self.app.testing = True
+        self.client = self.app.test_client()
+
+    def test_away_page_has_no_controls_and_suits_the_policy(self):
+        html = self.request('/').text
+        for ident in ('stop', 'stopask', 'pause', 'resume', 'speed', 'light', 'skipbtn', 'filadd', 'panel-settings'):
+            self.assertNotIn('id="%s"' % ident, html)
+        for text in ('style=', '<script>', '<!--', '{{', 'home.js', 'onclick='):
+            self.assertNotIn(text, html)
+        self.assertEqual(self.request('/ui/home.js').status_code, 404)
+        self.assertEqual(self.request('/ui/index.html').status_code, 404)
+        for name in ('yori.js', 'yori.css', 'away.js', 'frame.svg'):
+            response = self.request('/ui/' + name)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn('api/control', response.text)
+            response.close()
+        for gone in ('/old', '/api/status', '/static/app.js', '/static/style.css'):
+            self.assertEqual(self.request(gone).status_code, 404)
+
+    def test_page_opens_from_a_link_but_nothing_else_does(self):
+        link = {'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document'}
+        get = lambda path, **h: self.client.get(path, base_url=ORIGIN, headers={**link, **h}).status_code  # noqa: E731
+        self.assertEqual(get('/'), 200)
+        self.assertEqual(get('/?event=' + 'a' * 32), 200)
+        self.assertEqual(get('/', **{'Sec-Fetch-Dest': 'iframe'}), 403)
+        self.assertEqual(get('/', **{'Sec-Fetch-Mode': 'cors'}), 403)
         self.enroll()
-        self.cache.observe(dict(gcode_state='RUNNING', subtask_name='private-file', access_code='secret',
-            mc_percent=17, ams={'ams': [dict(id='0', tray=[dict(id='0', remain=-1, tray_color='ABCDEF00')])]}))
-        response = self.request('/api/status')
-        self.assertEqual(response.json['filename'], 'private-file')
-        self.assertNotIn('secret', response.text)
-        self.assertIsNone(response.json['ams'][0]['remaining_percent'])
+        for path in ('/api/view', '/api/session', '/api/filament', '/ui/yori.js'):
+            self.assertEqual(get(path), 403)
+
+    def test_web_server_lets_the_whole_page_through(self):
+        import re
+        conf = (Path(__file__).parent / 'deploy/print-mobile-ssl.conf').read_text()
+        allowed = re.compile(re.search(r'<LocationMatch "([^"]+)"', conf)[1])
+        html = self.request('/').text
+        needed = [u.split('?')[0] for u in re.findall(r'(?:src|href)="(/[^"]*)"', html)]
+        needed += ['/', '/ui/frame.svg', '/api/view', '/api/filament', '/api/platemap', '/api/platemap/6.png']
+        for path in needed:
+            self.assertRegex(path, allowed)
+        for path in ('/old', '/api/status', '/static/app.js', '/api/control/stop', '/api/settings', '/api/skip', '/ui/home.js', '/api/filament/spools', '/api/platemap/7.png'):
+            self.assertNotRegex(path, allowed)
+
+    def test_views_need_enrollment_and_are_get_only(self):
+        paths = ['/api/view', '/api/filament', '/api/platemap', '/api/platemap/1.png']
+        for path in paths:
+            self.assertEqual(self.request(path).status_code, 401)
+        self.enroll()
+        for path in paths:
+            self.assertEqual(self.request(path).status_code, 200)
+            for method in ('POST', 'PUT', 'DELETE'):
+                self.assertIn(self.request(path, method, {}).status_code, (404, 405))
+        self.assertEqual(self.request('/api/platemap/7.png').status_code, 404)
+        for path in ('/api/filament/spools', '/api/filament/assign', '/api/settings', '/api/setup', '/api/skip'):
+            self.assertIn(self.request(path, 'POST', {}).status_code, (404, 405))
 
 
 class CacheTests(unittest.TestCase):
+    def test_filename_without_credentials_or_negative_remaining(self):
+        import json
+        cache = StatusCache()
+        cache.observe(dict(gcode_state='RUNNING', subtask_name='private-file', access_code='secret',
+            mc_percent=17, ams={'ams': [dict(id='0', tray=[dict(id='0', remain=-1, tray_color='ABCDEF00')])]}))
+        shown = cache.snapshot()
+        self.assertEqual(shown['filename'], 'private-file')
+        self.assertNotIn('secret', json.dumps(shown))
+        self.assertIsNone(shown['ams'][0]['remaining_percent'])
+
     def test_clear_spool_flagged_privately(self):
         from status_schema import clean
         cache = StatusCache(lambda: 100)

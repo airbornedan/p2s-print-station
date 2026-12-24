@@ -1,6 +1,6 @@
 # Phone app
 
-Home Screen web app: status, AMS, camera. Read-only: no printer controls.
+Yori away from home: the station's own page (`../ui/`), view only. Status, AMS, camera, plates, filament and alerts; no printer controls. `../page.py` leaves out the parts marked `<!--home-->`, and this server has no control routes. The security policy blocks inline scripts and styles, so keep them out of `ui/`.
 
 Separate loopback Flask app (port 8080) reached through a restricted reverse SSH tunnel. Devices enroll with a one-use code; sessions are hashed, HttpOnly, Strict cookies.
 
@@ -15,4 +15,4 @@ Separate loopback Flask app (port 8080) reached through a restricted reverse SSH
 
 ## Tests
 
-From `print_station/`: `python -m unittest mobile.test_mobile mobile.test_push`; `node --check mobile/static/app.js`
+From `print_station/`: `python -m unittest mobile.test_mobile mobile.test_push`; `node --check ui/yori.js`, `ui/home.js`, `ui/away.js`

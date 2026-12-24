@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Yori</title>
+<!--away--><meta name="theme-color" content="#050c12"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="/static/manifest.webmanifest"><link rel="apple-touch-icon" href="/static/icon.png"><!--/away-->
+<link rel="stylesheet" href="/ui/yori.css?v={{v}}">
+</head><body class="{{class}}">
+<header>
+  <span class="dot" id="link"></span><h1>Yori</h1>
+  <nav class="tabs">
+    <button class="tab-btn on" data-tab="monitor">Monitor</button>
+    <button class="tab-btn" data-tab="plates">Plates</button>
+    <button class="tab-btn" data-tab="filament">Filament</button>
+    <!--home--><button class="tab-btn" data-tab="settings">Settings</button><!--/home-->
+  </nav>
+  <span class="muted" id="linktxt"></span>
+</header>
+<!--away--><section class="card" id="enrollment" hidden><h2>Connect this device</h2><p class="muted">Enter a one-use code made on the print station computer. Then add this page to your Home Screen.</p>
+<form id="enroll"><label>Device name <input id="devname" type="text" value="iPhone" maxlength="60" autocomplete="off"></label><label>Code <input id="code" type="text" required inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="one-time-code"></label><button>Connect</button></form><p class="err" id="enrollerr" role="alert"></p></section><!--/away-->
+<div class="statusbar">
+  <div class="card status">
+    <div class="job"><span class="state" id="state">—</span><!--home--><button id="stop" disabled>STOP</button><!--/home--></div>
+    <div class="muted" id="stage"></div>
+    <div class="bar"><i id="barfill"></i></div>
+    <div class="sub">
+      <span class="file" id="file"></span><span id="pct">—</span><span id="eta"></span><span id="layer"></span><span id="perr" class="err"></span>
+    </div>
+    <!--home--><div class="err" id="stopmsg"></div><!--/home-->
+  </div>
+</div>
+<main>
+  <section class="panel" id="panel-monitor">
+    <div class="monitor">
+      <div class="card cam">
+        <div class="camhead">
+          <span class="muted lab" id="camlabel">Camera</span>
+          <span class="cambtns"><span class="seg" id="camsrc"><button data-src="bambu">Printer</button><button data-src="webcam">Webcam</button></span>
+            <!--home--><span id="lightslot"><button id="light">Light</button></span><!--/home--><button id="camtoggle">Off</button></span>
+        </div>
+        <div class="camwrap"><img id="cam" class="zoomable" alt="camera"><div class="camoff" id="camoff">Camera needs LAN + Developer mode and the current access code.</div></div>
+      </div>
+      <div class="right">
+        <div class="card">
+          <div class="grid">
+            <div class="stat"><div class="k">Nozzle</div><div class="v" id="noz">—</div></div>
+            <div class="stat"><div class="k">Bed</div><div class="v" id="bed">—</div></div>
+            <div class="stat"><div class="k">Nozzle size</div><div class="v" id="nsz">—</div></div>
+            <div class="stat"><div class="k">USB stick</div><div class="v" id="usb">—</div></div>
+          </div>
+        </div>
+<!--home-->
+        <div class="card">
+          <div class="btns">
+            <button id="pause">Pause</button>
+            <button id="resume">Resume</button>
+          </div>
+          <div><div class="gap muted lab">Speed</div>
+          <div class="seg" id="speed">
+            <button data-lvl="1">Silent</button>
+            <button data-lvl="2">Normal</button>
+            <button data-lvl="3">Sport</button>
+            <button data-lvl="4">Ludicrous</button>
+          </div></div>
+          <div class="mt10 muted" id="ctlmsg"></div>
+        </div>
+        <div class="card" id="partscard" hidden>
+          <div class="mb10 muted lab">Parts on this plate · pick the ones to skip</div>
+          <svg id="partmap" viewBox="0 0 256 256" aria-label="plate map"></svg>
+          <div id="parts"></div>
+          <div class="mt10 btns"><button id="skipbtn" class="stop" disabled>Skip selected</button></div>
+          <div class="mt8 muted" id="skipmsg"></div>
+        </div>
+<!--/home-->
+        <div class="card">
+          <div class="mb10 muted lab">AMS filament</div>
+          <div class="slots" id="slots"></div>
+        </div>
+<!--away-->
+        <details class="card" id="event" hidden><summary id="eventtitle">Latest alert</summary><p class="muted" id="eventtime"></p><p id="eventbody"></p><img id="eventphoto" alt="Bed when the alert was sent" hidden loading="lazy"></details>
+        <div class="card"><div class="muted lab mb10">Alerts on this device</div><p class="muted" id="pushstatus">Checking…</p>
+          <div class="btns"><button id="pushon" disabled>Turn on alerts</button><button id="pushtest" hidden>Send test</button><button id="pushoff" hidden>Turn off</button><button id="logout">Disconnect this device</button></div></div>
+<!--/away-->
+      </div>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="panel-plates">
+    <div class="card">
+      <div class="mb10 muted">Plate wear: first layers on each 2 mm square, PETG counted twice. Back of the plate at the top, door at the bottom.</div>
+      <div class="platemaps" id="platemaps"></div>
+      <div class="mt10 muted">Dark: never used. Green, yellow, red: light, average, heavy use.<!--home--> After replacing a plate: <code>platemap.py reset N</code>.<!--/home--></div>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="panel-filament">
+    <div class="card">
+      <div id="filsum" class="mb12"></div>
+      <div id="filslots" class="mb14 slots"></div>
+      <table class="fil"><thead><tr><th>Spool</th><th>Left</th><th>Where</th><th></th></tr></thead><tbody id="filspools"></tbody></table>
+<!--home-->      <form id="filadd" class="filadd">
+        <input type="text" name="brand" placeholder="Brand (Insignia)">
+        <select name="material"><option>PETG</option><option>PLA</option><option>ABS</option><option>ASA</option><option>TPU</option></select>
+        <input type="text" name="color" placeholder="Color (clear)">
+        <input type="text" name="grams" value="1000" title="grams of filament per spool">
+        <input type="text" name="count" value="1" title="how many spools">
+        <button type="submit">Add spools</button>
+      </form><!--/home-->
+      <!--home--><div class="mt8 muted" id="filmsg">Grams left are estimates from each print's sliced grams. Weigh a spool (minus the empty spool) and use Set to correct it.</div><!--/home-->
+    </div>
+  </section>
+
+<!--home-->  <section class="panel hidden" id="panel-settings">
+    <div class="setup-grid">
+      <div class="card">
+        <h2>Printer connection</h2>
+        <form data-setup="printer">
+          <label>Printer LAN IP <input name="printer_ip" required placeholder="192.168.1.50"></label>
+          <label>Printer serial <input name="printer_serial" autocomplete="off" placeholder="Optional with Bambu Studio config"></label>
+          <label>LAN access code <input name="access_code" type="password" autocomplete="new-password" placeholder="Leave blank to use the saved code"></label>
+          <details><summary>Where to find these</summary><p>Find the IP and LAN access code in the printer’s network settings. Find the serial in the printer’s device information. The serial and code can also come from a Bambu Studio config saved on this machine. The access code can change when you switch printer modes. Control requires LAN and Developer Mode.</p></details>
+          <div><button type="submit">Save connection</button> <button type="button" data-test="printer">Test connection</button></div>
+          <output aria-live="polite"></output>
+        </form>
+      </div>
+      <div class="card">
+        <h2>Phone alerts</h2>
+        <form data-setup="phone">
+          <label><input name="phone_alerts" type="checkbox"> Enable ntfy alerts</label>
+          <ol>
+            <li>Install ntfy on your phone and subscribe to a hard-to-guess topic on ntfy.sh.</li>
+            <li>Enter the same topic below and save.</li>
+            <li>Send a test and check your phone.</li>
+          </ol>
+          <label>ntfy topic <input name="topic" autocomplete="off"></label>
+          <details><summary>Which alerts are sent?</summary><p>Print start and finish, printer errors, pauses or run-outs, and stalls. Anyone who knows an unprotected ntfy.sh topic can subscribe to it. Use a long random topic name.</p></details>
+          <div><button type="submit">Save phone alerts</button> <button type="button" data-test="phone">Send test notification</button></div>
+          <output aria-live="polite"></output>
+        </form>
+      </div>
+    </div>
+    <div class="setgrid">
+      <div class="card">
+        <div class="mb10 muted">Station settings · saved to config.toml</div>
+        <div id="setfields"></div>
+        <div class="muted" id="setmsg"></div>
+      </div>
+    </div>
+    <div class="setup-grid">
+      <div class="card">
+        <h2>Second camera</h2>
+        <form data-setup="camera">
+          <label>MJPEG stream URL <input name="webcam_url" type="url" placeholder="http://camera.local:8081/stream"></label>
+          <details><summary>Which camera URL works?</summary><p>Use the HTTP or HTTPS MJPEG stream URL, including its path. For the Print Station webcam service, use its base URL. Save it, then preview the stream. Leave the URL blank to disable the second camera.</p></details>
+          <div><button type="submit">Save camera</button> <button type="button" id="preview-camera">Preview saved camera</button></div>
+          <output aria-live="polite"></output>
+          <img id="setup-camera" alt="Second camera preview" hidden>
+        </form>
+      </div>
+    </div>
+  </section>
+<!--/home--></main>
+<!--home--><dialog id="stopask"><h2>Stop this print?</h2><div class="muted"><span id="stopwhat"></span> A stopped print can't be resumed.</div>
+<div class="btns"><button id="stopno" autofocus>Keep printing</button><button id="stopyes">Stop print</button></div></dialog><!--/home-->
+<div class="zoom" id="zoom"><div class="zbtns"><button id="zswitch">Other camera</button><button id="zclose">Close</button></div></div>
+<script src="/ui/yori.js?v={{v}}"></script>
+<!--home--><script src="/ui/home.js?v={{v}}"></script><!--/home--><!--away--><script src="/ui/away.js?v={{v}}"></script><!--/away-->
+</body></html>

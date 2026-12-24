@@ -12,7 +12,6 @@ from pywebpush import WebPushException
 from mobile.auth import Devices, COOKIE
 from mobile.push import PushService, validate_subscription, NoRedirectSession
 from mobile.app import create_app
-from status_cache import StatusCache
 
 
 def subscription(endpoint='https://web.push.apple.com/test-endpoint'):
@@ -168,7 +167,7 @@ class PushTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.push.subscribe('another-device', value)
 
     def test_authenticated_csrf_protected_routes_and_public_worker(self):
-        app = create_app(StatusCache(), Mock(), self.devices, push=self.push)
+        app = create_app(Mock(), self.devices, push=self.push)
         app.testing = True
         client = app.test_client()
         origin = 'https://print.example.com'

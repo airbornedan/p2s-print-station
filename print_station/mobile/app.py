@@ -1,19 +1,23 @@
-"""A separate Flask application: no routes can control the printer."""
+"""The away-from-home server: the shared page, view only. No route here can control the printer."""
 import secrets
 import threading
 import time
 from collections import defaultdict
-from flask import Flask, request, jsonify, render_template, Response, g, send_from_directory, abort
+from flask import Flask, request, jsonify, Response, g, send_from_directory, abort
 from .auth import Devices, COOKIE
+import page as web_page
 
 
-def create_app(cache, cameras, devices=None, origin='https://print.example.com', push=None, on_view=None):
+def create_app(cameras, devices=None, origin='https://print.example.com', push=None, on_view=None,
+               read=None):
+    """`read`: functions returning what the page shows (view, filament, plates, plate_png)."""
     app = Flask(__name__)
     app.config['MAX_CONTENT_LENGTH'] = 4096
     devices = devices or Devices()
     attempts = defaultdict(list)
     rate_lock = threading.Lock()
-    public = {'index', 'static', 'enroll', 'worker'}
+    read = read or {}
+    public = {'index', 'ui', 'static', 'enroll', 'worker'}
 
     @app.before_request
     def authorize():
@@ -23,7 +27,12 @@ def create_app(cache, cameras, devices=None, origin='https://print.example.com',
             return jsonify(error='Cross-origin request refused'), 403
         if request.method == 'POST' and request.headers.get('Origin') != origin:
             return jsonify(error='Same-origin request required'), 403
-        if request.headers.get('Sec-Fetch-Site') == 'cross-site':
+        # Opening the page from a Home Screen icon or a link can count as cross-site. Only that is let in:
+        # the page itself holds no data, and everything it then asks for is same-origin.
+        opening = (request.endpoint == 'index' and request.method == 'GET'
+                   and request.headers.get('Sec-Fetch-Mode') == 'navigate'
+                   and request.headers.get('Sec-Fetch-Dest') == 'document')
+        if request.headers.get('Sec-Fetch-Site') == 'cross-site' and not opening:
             return jsonify(error='Cross-site request refused'), 403
         if request.endpoint is None:
             return jsonify(error='Not found'), 404
@@ -49,7 +58,36 @@ def create_app(cache, cameras, devices=None, origin='https://print.example.com',
 
     @app.get('/')
     def index():
-        return render_template('index.html')
+        return Response(web_page.render('away'), mimetype='text/html')
+
+    @app.get('/ui/<name>')
+    def ui(name):
+        return send_from_directory(web_page.asset('away', name) or abort(404), name)
+
+    def seen(name, *args):
+        if name not in read:
+            abort(404)
+        return read[name](*args)
+
+    @app.get('/api/view')
+    def view():
+        if on_view:
+            on_view()   # someone is looking: the station may fetch a fresh report
+        return jsonify(seen('view'))
+
+    @app.get('/api/filament')
+    def filament():
+        return jsonify(seen('filament'))
+
+    @app.get('/api/platemap')
+    def plates():
+        return jsonify(seen('plates'))
+
+    @app.get('/api/platemap/<int:side>.png')
+    def plate_png(side):
+        if not 1 <= side <= 6:
+            abort(404)
+        return Response(seen('plate_png', side), mimetype='image/png')
 
     @app.post('/api/enroll')
     def enroll():
@@ -92,12 +130,6 @@ def create_app(cache, cameras, devices=None, origin='https://print.example.com',
         response = jsonify(ok=True)
         response.delete_cookie(COOKIE, secure=True, httponly=True, samesite='Strict', path='/')
         return response
-
-    @app.get('/api/status')
-    def status():
-        if on_view:
-            on_view()   # someone is looking: the station may fetch a fresh report
-        return jsonify(cache.snapshot())
 
     @app.post('/api/viewer')
     def viewer():

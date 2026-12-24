@@ -26,8 +26,9 @@ from camera_relay import CameraHub, FFmpegReader, MjpegReader, WebcamReader
 import parts as plate_parts
 from stick_cleanup import StickCleanup
 import settings as site_settings
+import page as web_page
 
-from flask import Flask, jsonify, request, Response  # noqa: E402
+from flask import Flask, abort, jsonify, request, Response, send_from_directory  # noqa: E402
 
 PORT = siteconf.get("port")
 
@@ -368,6 +369,10 @@ def api_code():
 def api_status():
     if request.args.get("refresh"):          # a person is looking (web page): fetch fresh data if it's old
         _link.demand(time.time())
+    return jsonify(_status())
+
+
+def _status():
     with _lock:
         p = dict(_state["print"])
         meta = {"connected": _state["connected"], "error": _state["error"],
@@ -402,7 +407,28 @@ def api_status():
         "print_error": p.get("print_error"), "speed": p.get("spd_lvl"), "ams": ams,
         "parts": _skip_view(p),
     }
-    return jsonify(out)
+    return out
+
+
+# What the away-from-home page may see: named fields only, nothing passed through by default.
+_AWAY_FIELDS = ("stage", "state", "file", "percent", "remaining", "layer", "total_layer", "nozzle", "nozzle_target",
+                "bed", "bed_target", "nozzle_size", "sdcard", "usb_free_mb", "recording", "print_error")
+
+
+def _away_status():
+    d = _status()
+    out = {k: d[k] for k in _AWAY_FIELDS}
+    out["meta"] = {k: d["meta"][k] for k in ("connected", "age")}
+    out["ams"] = [{k: a[k] for k in ("slot", "type", "name", "color", "clear", "remain")} for a in d["ams"]]
+    return out
+
+
+def _away_filament():
+    d = _filament.status()
+    return dict(summary=_filament.summary(),
+                spools=[{k: s[k] for k in ("id", "name", "material", "left_g", "slot")} for s in d["spools"]],
+                slots={k: dict(loaded=bool(v.get("loaded")), spool=v.get("spool"), type=v.get("type"), tag=bool(v.get("tag")))
+                       for k, v in d["slots"].items()})
 
 
 SPEED_NAMES = {1: "Silent", 2: "Normal", 3: "Sport", 4: "Ludicrous"}
@@ -730,603 +756,43 @@ def api_settings_save():
 
 @app.get("/api/platemap")
 def platemap_summary():
+    return jsonify(_plates())
+
+
+def _plates():
     import platemap, plateside
     db = platemap.connect()
     try:
-        return jsonify(sides=platemap.summary(db), no_print={str(k): v for k, v in plateside.no_print().items()})
+        return dict(sides=platemap.summary(db), no_print={str(k): v for k, v in plateside.no_print().items()})
     finally:
         db.close()
 
 
 @app.get("/api/platemap/<int:side>.png")
 def platemap_png(side):
-    import platemap
     if not 1 <= side <= 6:
         return jsonify(ok=False, error="plate sides are 1-6"), 404
+    return Response(_plate_png(side), mimetype="image/png", headers={"Cache-Control": "no-store"})
+
+
+def _plate_png(side):
+    import platemap
     db = platemap.connect()
     try:
-        return Response(platemap.png(db, side), mimetype="image/png", headers={"Cache-Control": "no-store"})
+        return platemap.png(db, side)
     finally:
         db.close()
 
 
 @app.get("/")
 def index():
-    if not _printer_configured():
-        page = PAGE.replace("<body>", '<body class="needs-setup">', 1)
-        page = page.replace('data-tab="settings">Settings', 'data-tab="settings">Set up printer', 1)
-    else:
-        page = PAGE
-    return Response(page, mimetype="text/html")
+    return Response(web_page.render("home", _printer_configured()), mimetype="text/html")
 
 
-PAGE = r"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Yori</title>
-<style>
-:root{--bg:#03070b;--card:#07111a;--line:#14303f;--fg:#e6f6fd;--mut:#8fb0c0;--accent:#19c8ff;
-      --hi:#c4f3ff;--well:#030a10;--btn:#0e2533;--run:#3ecf6b;--warn:#ffb020;--err:#ff5d5d}
-*{box-sizing:border-box}body{margin:0;font:15px/1.4 system-ui,sans-serif;min-height:100vh;color:var(--fg);
-  background:linear-gradient(#19c8ff0b 1px,transparent 1px) 0 0/40px 40px,linear-gradient(90deg,#19c8ff0b 1px,transparent 1px) 0 0/40px 40px,var(--bg)}
-header{position:relative;padding:12px 20px;border-bottom:1px solid var(--accent);background:#050c12;box-shadow:0 0 12px #19c8ff55;display:flex;align-items:center;gap:16px}
-header:after{content:"";position:absolute;left:20px;bottom:-2px;width:80px;height:3px;background:var(--hi);box-shadow:0 0 8px var(--accent)}
-header:before{content:"";position:absolute;left:100px;bottom:-5px;width:7px;height:7px;border-radius:50%;background:var(--bg);border:2px solid var(--hi);z-index:1}
-h1{font-size:16px;margin:0;font-weight:600;text-transform:uppercase;letter-spacing:.24em;color:var(--hi);text-shadow:0 0 10px var(--accent)}
-.tab-btn,.state,.stat .k,.lab,.setup-grid h2{text-transform:uppercase;letter-spacing:.13em}
-.dot{width:9px;height:9px;border-radius:50%;background:var(--mut)}
-.dot.on{background:var(--run)}.dot.off{background:var(--err)}
-nav.tabs{display:flex;gap:6px}
-.tab-btn{padding:7px 14px;font-size:12px;background:transparent;border:1px solid transparent;color:var(--mut)}
-.tab-btn:hover{color:var(--fg);background:var(--btn)}
-.tab-btn.on,.seg button.on{background:var(--accent);color:#02131c;font-weight:650;box-shadow:0 0 10px #19c8ff66}
-#linktxt{margin-left:auto}
-.statusbar{max-width:1200px;margin:16px auto 0;padding:0 16px}
-main{max-width:1200px;margin:0 auto;padding:16px}
-.panel.hidden{display:none}
-.setgrid{display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;margin-bottom:16px}
-.setrow{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}
-.setrow:last-child{border-bottom:0}.setrow label{flex:1}.setrow .muted{display:block;font-size:13px}
-.setrow input[type=number]{width:80px;font:inherit;color:var(--fg);background:var(--well);border:1px solid var(--line);border-radius:2px;padding:5px 8px}
-.setrow input[type=checkbox]{width:20px;height:20px}
-.setbtns{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
-.monitor{display:grid;gap:14px;align-items:start;grid-template-columns:minmax(0,1.7fr) minmax(300px,1fr)}
-.monitor .right{display:flex;flex-direction:column;gap:14px}
-@media(max-width:820px){.monitor{grid-template-columns:1fr}}
-/* Panel frame: cut corners, glow, light traces (SVG; its colors are --card, --accent and --hi). */
-.card{border:1px solid transparent;padding:18px;
-  border-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22120%22%20height%3D%22120%22%3E%3Cdefs%3E%3Cfilter%20id%3D%22g%22%20x%3D%22-20%25%22%20y%3D%22-20%25%22%20width%3D%22140%25%22%20height%3D%22140%25%22%3E%3CfeGaussianBlur%20stdDeviation%3D%222.6%22/%3E%3C/filter%3E%3C/defs%3E%0A%3Cpath%20id%3D%22p%22%20d%3D%22M26%208H112V94L94%20112H8V26Z%22%20fill%3D%22none%22%20stroke%3D%22%2319c8ff%22%20stroke-width%3D%223%22%20opacity%3D%22.75%22%20filter%3D%22url%28%23g%29%22/%3E%0A%3Cpath%20d%3D%22M26%208H112V94L94%20112H8V26Z%22%20fill%3D%22%2307111a%22%20stroke%3D%22%2319c8ff%22%20stroke-width%3D%221.2%22/%3E%0A%3Cpath%20d%3D%22M8%2038V26L26%208H38M112%2082V94L94%20112H82%22%20fill%3D%22none%22%20stroke%3D%22%23c4f3ff%22%20stroke-width%3D%222.4%22/%3E%0A%3Cpath%20d%3D%22M86%208H98%22%20stroke%3D%22%23c4f3ff%22%20stroke-width%3D%222.4%22/%3E%3Ccircle%20cx%3D%22103%22%20cy%3D%228%22%20r%3D%223%22%20fill%3D%22%2307111a%22%20stroke%3D%22%23c4f3ff%22%20stroke-width%3D%221.6%22/%3E%3C/svg%3E") 40 fill/40px/8px stretch}
-.platemaps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
-.platemaps figure{margin:0}.platemaps img{width:100%;image-rendering:pixelated;border-radius:6px;display:block}
-.platemaps figcaption{margin-top:6px}
-@media(max-width:750px){.platemaps{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.job{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
-.state{font-size:22px;font-weight:650}.state.RUNNING{color:var(--run)}.state.FAILED{color:var(--err)}
-.state.PAUSE{color:var(--warn)}
-.file{color:var(--mut)}
-.bar{height:6px;background:#0c2230;margin:14px 0 6px}
-.bar>i{display:block;height:100%;background:linear-gradient(90deg,#0b5f80,var(--accent) 70%,var(--hi));box-shadow:0 0 10px var(--accent);width:0;transition:width .4s}
-.sub{display:flex;gap:20px;color:var(--mut);font-size:13px;flex-wrap:wrap}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}
-.stat{background:var(--well);border-radius:2px;padding:10px 12px}
-.stat .k{color:var(--mut);font-size:12px}.stat .v{font-size:17px;font-weight:600;margin-top:2px;color:var(--hi);font-variant-numeric:tabular-nums}
-.slots{display:grid;gap:8px}
-.slot{display:flex;align-items:center;gap:10px;font-size:13px}
-.sw{width:16px;height:16px;border-radius:2px;border:1px solid #8fb0c099;flex:0 0 auto}
-.sw.clear{background:repeating-conic-gradient(#ddd 0 25%,#888 0 50%) 0 0/8px 8px}
-.btns{display:flex;gap:10px;flex-wrap:wrap}
-button{font:inherit;color:var(--fg);background:var(--btn);border:1px solid transparent;border-radius:2px;
-       padding:10px 16px;cursor:pointer}
-button:hover{background:#16405a}button:active{transform:translateY(1px)}
-button:focus-visible{outline:2px solid var(--hi);outline-offset:2px}
-button.stop{background:#3a151b;border-color:#8a2f3a}button.stop:hover{border-color:var(--err)}
-button.lit{background:#3a3620;border-color:var(--warn);color:#ffd98a}
-.seg{display:flex;gap:0;flex-wrap:wrap}
-.seg button{border-radius:0;border-left-width:0;padding:8px 12px;font-size:13px;flex:1}
-button:disabled{opacity:.4;cursor:default}
-#partmap{width:100%;max-width:260px;display:block;margin:0 auto 10px;background:var(--well);border:1px solid var(--line);border-radius:2px}
-#partmap rect{fill:var(--btn);stroke:var(--mut);stroke-width:1;cursor:pointer}
-#partmap rect.sel{fill:#5a2a30;stroke:var(--err)}#partmap rect.gone{fill:none;stroke-dasharray:4 3;cursor:default}
-#partmap text{fill:var(--fg);font-size:14px;text-anchor:middle;dominant-baseline:middle;pointer-events:none}
-.part{display:flex;align-items:center;gap:8px;padding:4px 0}.part.gone{color:var(--mut);text-decoration:line-through}
-.muted{color:var(--mut);font-size:13px}.muted.lab{font-size:12px}
-.err{color:var(--err);font-size:13px}
-.camhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
-.cambtns{display:flex;gap:8px}
-.camhead button{padding:7px 14px;font-size:14px}
-.camwrap{position:relative;background:#000;border-radius:2px;overflow:hidden;aspect-ratio:16/9}
-.camwrap img{width:100%;display:block}
-.camoff{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;
-         padding:20px;color:var(--mut);font-size:13px}
-select,input[type=text]{width:100%;font:inherit;color:var(--fg);background:var(--well);border:1px solid var(--line);
-       border-radius:2px;padding:9px 10px}
-select option{background:#c9d0d8;color:#11151b}select option:checked{background:#11151b;color:var(--fg)}
-.warn{color:var(--warn);font-size:13px}.ok{color:var(--run);font-size:13px}
-.camhead .seg button{padding:7px 12px;flex:none}
-.zoomable{cursor:zoom-in}
-.zoom{position:fixed;inset:0;background:#000;z-index:50;display:none}
-.zoom.on{display:block}
-.zoom img{width:100%;height:100%;object-fit:contain;display:block;cursor:zoom-out}
-.zoom .zbtns{position:absolute;top:12px;right:12px;display:flex;gap:8px}
- .needs-setup [data-tab="settings"]{background:var(--accent);color:#101923;font-weight:650}
-table.fil{width:100%;border-collapse:collapse;font-size:14px}table.fil th{text-align:left;color:var(--mut);font-weight:500}
-table.fil td,table.fil th{padding:5px 6px;border-bottom:1px solid var(--line)}table.fil input{width:70px}
-.filadd{display:grid;grid-template-columns:2fr 1fr 2fr 1fr 1fr auto;gap:8px;margin-top:14px}
-.setup-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:16px}
-.setup-grid h2{font-size:17px;margin:0 0 12px}
-.setup-grid form{display:grid;gap:9px}
-.setup-grid label{display:grid;gap:4px}
-.setup-grid label:has(input[type="checkbox"]){display:flex;align-items:center;gap:8px}
-.setup-grid input:not([type="checkbox"]){box-sizing:border-box;width:100%;padding:8px;border:1px solid var(--line);border-radius:2px;background:var(--well);color:var(--fg)}
-.setup-grid details{margin:5px 0}
-.setup-grid summary{cursor:pointer;color:var(--accent)}
-.setup-grid output{display:block;min-height:1.4em}
-.setup-grid img{width:100%;margin-top:8px}
-@media(max-width:750px){.setup-grid,.setgrid{grid-template-columns:1fr}}
-@media(max-width:600px){header{flex-wrap:wrap;gap:10px}nav.tabs{flex-wrap:wrap}}
-</style></head><body>
-<header>
-  <span class="dot" id="link"></span><h1>Yori</h1>
-  <nav class="tabs">
-    <button class="tab-btn on" data-tab="monitor">Monitor</button>
-    <button class="tab-btn" data-tab="plates">Plates</button>
-    <button class="tab-btn" data-tab="filament">Filament</button>
-    <button class="tab-btn" data-tab="settings">Settings</button>
-  </nav>
-  <span class="muted" id="linktxt"></span>
-</header>
-<div class="statusbar">
-  <div class="card status">
-    <div class="job"><span class="state" id="state">—</span><span class="file" id="file"></span></div>
-    <div class="muted" id="stage"></div>
-    <div class="bar"><i id="barfill"></i></div>
-    <div class="sub">
-      <span id="pct">—</span><span id="eta"></span><span id="layer"></span><span id="perr" class="err"></span>
-    </div>
-  </div>
-</div>
-<main>
-  <section class="panel" id="panel-monitor">
-    <div class="monitor">
-      <div class="card cam">
-        <div class="camhead">
-          <span class="muted lab" id="camlabel">Camera</span>
-          <span class="cambtns"><span class="seg" id="camsrc"><button data-src="bambu">Printer</button><button data-src="webcam">Webcam</button></span>
-            <span id="lightslot"><button id="light">Light</button></span><button id="camtoggle">Stop</button></span>
-        </div>
-        <div class="camwrap"><img id="cam" class="zoomable" alt="camera"><div class="camoff" id="camoff">Camera needs LAN + Developer mode and the current access code.</div></div>
-      </div>
-      <div class="right">
-        <div class="card">
-          <div class="grid">
-            <div class="stat"><div class="k">Nozzle</div><div class="v" id="noz">—</div></div>
-            <div class="stat"><div class="k">Bed</div><div class="v" id="bed">—</div></div>
-            <div class="stat"><div class="k">Nozzle size</div><div class="v" id="nsz">—</div></div>
-            <div class="stat"><div class="k">USB stick</div><div class="v" id="usb">—</div></div>
-          </div>
-        </div>
-        <div class="card">
-          <div class="btns">
-            <button id="pause">Pause</button>
-            <button id="resume">Resume</button>
-            <button id="stop" class="stop">Stop print</button>
-          </div>
-          <div><div class="muted lab" style="margin:14px 0 6px">Speed</div>
-          <div class="seg" id="speed">
-            <button data-lvl="1">Silent</button>
-            <button data-lvl="2">Normal</button>
-            <button data-lvl="3">Sport</button>
-            <button data-lvl="4">Ludicrous</button>
-          </div></div>
-          <div class="muted" id="ctlmsg" style="margin-top:10px"></div>
-        </div>
-        <div class="card" id="partscard" style="display:none">
-          <div class="muted lab" style="margin-bottom:10px">Parts on this plate · pick the ones to skip</div>
-          <svg id="partmap" viewBox="0 0 256 256" aria-label="plate map"></svg>
-          <div id="parts"></div>
-          <div class="btns" style="margin-top:10px"><button id="skipbtn" class="stop" disabled>Skip selected</button></div>
-          <div class="muted" id="skipmsg" style="margin-top:8px"></div>
-        </div>
-        <div class="card">
-          <div class="muted lab" style="margin-bottom:10px">AMS filament</div>
-          <div class="slots" id="slots"></div>
-        </div>
-      </div>
-    </div>
-  </section>
+@app.get("/ui/<name>")
+def ui(name):
+    return send_from_directory(web_page.asset("home", name) or abort(404), name)
 
-  <section class="panel hidden" id="panel-plates">
-    <div class="card">
-      <div class="muted" style="margin-bottom:10px">Plate wear: first layers on each 2 mm square, PETG counted twice. Back of the plate at the top, door at the bottom.</div>
-      <div class="platemaps" id="platemaps"></div>
-      <div class="muted" style="margin-top:10px">Dark: never used. Green, yellow, red: light, average, heavy use. After replacing a plate: <code>platemap.py reset N</code>.</div>
-    </div>
-  </section>
-
-  <section class="panel hidden" id="panel-filament">
-    <div class="card">
-      <div id="filsum" style="margin-bottom:12px"></div>
-      <div id="filslots" class="slots" style="margin-bottom:14px"></div>
-      <table class="fil"><thead><tr><th>Spool</th><th>Left</th><th>Where</th><th></th></tr></thead><tbody id="filspools"></tbody></table>
-      <form id="filadd" class="filadd">
-        <input type="text" name="brand" placeholder="Brand (Insignia)">
-        <select name="material"><option>PETG</option><option>PLA</option><option>ABS</option><option>ASA</option><option>TPU</option></select>
-        <input type="text" name="color" placeholder="Color (clear)">
-        <input type="text" name="grams" value="1000" title="grams of filament per spool">
-        <input type="text" name="count" value="1" title="how many spools">
-        <button type="submit">Add spools</button>
-      </form>
-      <div class="muted" id="filmsg" style="margin-top:8px">Grams left are estimates from each print's sliced grams. Weigh a spool (minus the empty spool) and use Set to correct it.</div>
-    </div>
-  </section>
-
-  <section class="panel hidden" id="panel-settings">
-    <div class="setup-grid">
-      <div class="card">
-        <h2>Printer connection</h2>
-        <form data-setup="printer">
-          <label>Printer LAN IP <input name="printer_ip" required placeholder="192.168.1.50"></label>
-          <label>Printer serial <input name="printer_serial" autocomplete="off" placeholder="Optional with Bambu Studio config"></label>
-          <label>LAN access code <input name="access_code" type="password" autocomplete="new-password" placeholder="Leave blank to use the saved code"></label>
-          <details><summary>Where to find these</summary><p>Find the IP and LAN access code in the printer’s network settings. Find the serial in the printer’s device information. The serial and code can also come from a Bambu Studio config saved on this machine. The access code can change when you switch printer modes. Control requires LAN and Developer Mode.</p></details>
-          <div><button type="submit">Save connection</button> <button type="button" data-test="printer">Test connection</button></div>
-          <output aria-live="polite"></output>
-        </form>
-      </div>
-      <div class="card">
-        <h2>Phone alerts</h2>
-        <form data-setup="phone">
-          <label><input name="phone_alerts" type="checkbox"> Enable ntfy alerts</label>
-          <ol>
-            <li>Install ntfy on your phone and subscribe to a hard-to-guess topic on ntfy.sh.</li>
-            <li>Enter the same topic below and save.</li>
-            <li>Send a test and check your phone.</li>
-          </ol>
-          <label>ntfy topic <input name="topic" autocomplete="off"></label>
-          <details><summary>Which alerts are sent?</summary><p>Print start and finish, printer errors, pauses or run-outs, and stalls. Anyone who knows an unprotected ntfy.sh topic can subscribe to it. Use a long random topic name.</p></details>
-          <div><button type="submit">Save phone alerts</button> <button type="button" data-test="phone">Send test notification</button></div>
-          <output aria-live="polite"></output>
-        </form>
-      </div>
-    </div>
-    <div class="setgrid">
-      <div class="card">
-        <div class="muted" style="margin-bottom:10px">Station settings · saved to config.toml</div>
-        <div id="setfields"></div>
-        <div class="muted" id="setmsg"></div>
-      </div>
-    </div>
-    <div class="setup-grid">
-      <div class="card">
-        <h2>Second camera</h2>
-        <form data-setup="camera">
-          <label>MJPEG stream URL <input name="webcam_url" type="url" placeholder="http://camera.local:8081/stream"></label>
-          <details><summary>Which camera URL works?</summary><p>Use the HTTP or HTTPS MJPEG stream URL, including its path. For the Print Station webcam service, use its base URL. Save it, then preview the stream. Leave the URL blank to disable the second camera.</p></details>
-          <div><button type="submit">Save camera</button> <button type="button" id="preview-camera">Preview saved camera</button></div>
-          <output aria-live="polite"></output>
-          <img id="setup-camera" alt="Second camera preview" hidden>
-        </form>
-      </div>
-    </div>
-  </section>
-</main>
-<div class="zoom" id="zoom"><div class="zbtns"><button id="zswitch">Other camera</button><button id="zclose">Close</button></div></div>
-<script>
-const $=id=>document.getElementById(id);
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function temps(c,t){c=c==null?'—':Math.round(c); t=t==null?0:Math.round(t);
-  return t>0? c+' → '+t+'°C' : c+'°C';}
-let last={};
-async function tick(){
-  let d; try{ d=await (await fetch('api/status?refresh=1')).json(); }catch(e){ return; }
-  last=d;
-  const m=d.meta||{};
-  $('link').className='dot '+(m.connected?'on':'off');
-  $('linktxt').textContent=m.connected?('updated '+(m.age??'?')+'s ago'):('disconnected'+(m.error?': '+m.error:''));
-  const st=d.state||'—';
-  $('state').textContent=st; $('state').className='state '+st;
-  $('file').textContent=d.file||'';
-  $('stage').textContent=(m.connected && m.age!=null && m.age<=30)?(d.stage||''):'';
-  const pct=d.percent==null?0:d.percent;
-  $('barfill').style.width=pct+'%';
-  $('pct').textContent=(d.percent==null?'—':pct+'%');
-  $('eta').textContent=d.remaining?('~'+d.remaining+' min left'):'';
-  $('layer').textContent=(d.layer!=null&&d.total_layer!=null)?('layer '+d.layer+'/'+d.total_layer):'';
-  $('perr').textContent=(d.print_error&&d.print_error!==0)?('print_error '+d.print_error):'';
-  $('noz').textContent=temps(d.nozzle,d.nozzle_target);
-  $('bed').textContent=temps(d.bed,d.bed_target);
-  $('nsz').textContent=d.nozzle_size?d.nozzle_size+' mm':'—';
-  $('usb').textContent=!d.sdcard?'none':(d.usb_free_mb!=null?(d.usb_free_mb/1024).toFixed(1)+' GB free':'present')+(d.recording?' — video recording ON, fills the stick':'');
-  const s=$('slots'); s.innerHTML='';
-  (d.ams||[]).forEach(a=>{const row=document.createElement('div');row.className='slot';
-    row.innerHTML=swatch(a)+
-      '<b>slot '+a.slot+'</b> '+slotName(a)+
-      ' <span class="muted">· '+(a.remain==null||a.remain<0?'?':a.remain+'%')+' left</span>';
-    s.appendChild(row);});
-  const running=(st==='RUNNING'), paused=(st==='PAUSE');
-  $('pause').disabled=!running; $('resume').disabled=!paused;
-  $('stop').disabled=!(running||paused||st==='PREPARE'||st==='SLICING');
-  lightOn=(d.lights||[]).includes('on');
-  const lb=$('light'); lb.classList.toggle('lit',lightOn);
-  lb.textContent=lightOn?'Light: on':'Light: off';
-  document.querySelectorAll('#speed button').forEach(b=>b.classList.toggle('on',+b.dataset.lvl===d.speed));
-  showParts(d.parts);
-}
-
-// skip part: shown only while a multi-part job is running or paused (the server sends parts only then)
-let partSig='', skipSel=new Set(), skipArm=null;
-function showParts(parts){
-  const card=$('partscard');
-  if(!parts||parts.length<2){ card.style.display='none'; partSig=''; skipSel.clear(); return; }
-  card.style.display='';
-  const sig=parts.map(x=>x.id+(x.skipped?'s':'')).join(',');
-  if(sig===partSig) return;            // unchanged: keep the user's ticks
-  partSig=sig;
-  parts.forEach(x=>{ if(x.skipped) skipSel.delete(x.id); });
-  const map=$('partmap'), list=$('parts'); map.innerHTML=''; list.innerHTML='';
-  const ns='http://www.w3.org/2000/svg';
-  parts.forEach((x,n)=>{
-    const num=n+1;
-    if(x.bbox){ const [x0,y0,x1,y1]=x.bbox;
-      const r=document.createElementNS(ns,'rect');
-      r.setAttribute('x',x0); r.setAttribute('y',256-y1); r.setAttribute('width',Math.max(x1-x0,2)); r.setAttribute('height',Math.max(y1-y0,2));
-      r.dataset.id=x.id; if(x.skipped) r.classList.add('gone');
-      else r.addEventListener('click',()=>togglePart(x.id));
-      map.appendChild(r);
-      const t=document.createElementNS(ns,'text'); t.setAttribute('x',(x0+x1)/2); t.setAttribute('y',256-(y0+y1)/2); t.textContent=num;
-      map.appendChild(t); }
-    const row=document.createElement('label'); row.className='part'+(x.skipped?' gone':'');
-    row.innerHTML='<input type="checkbox"'+(x.skipped?' disabled':'')+'> <b>'+num+'</b> '+esc(x.name)+(x.skipped?' · skipped':'');
-    const cb=row.querySelector('input'); cb.checked=skipSel.has(x.id); cb.dataset.id=x.id;
-    cb.addEventListener('change',()=>togglePart(x.id,cb.checked));
-    list.appendChild(row);
-  });
-  map.style.display=parts.some(x=>x.bbox)?'':'none';
-  syncSkip();
-}
-function togglePart(id,on){
-  if(on===undefined) on=!skipSel.has(id);
-  on?skipSel.add(id):skipSel.delete(id); syncSkip();
-}
-function syncSkip(){
-  document.querySelectorAll('#parts input').forEach(cb=>cb.checked=skipSel.has(+cb.dataset.id));
-  document.querySelectorAll('#partmap rect').forEach(r=>r.classList.toggle('sel',skipSel.has(+r.dataset.id)));
-  const b=$('skipbtn'); clearTimeout(skipArm); skipArm=null;
-  b.disabled=!skipSel.size; b.textContent=skipSel.size?('Skip '+skipSel.size+' part'+(skipSel.size>1?'s':'')):'Skip selected';
-}
-$('skipbtn').addEventListener('click',async()=>{
-  const b=$('skipbtn'), n=skipSel.size; if(!n) return;
-  if(!skipArm){ b.textContent='Confirm: skip '+n+' part'+(n>1?'s':'')+' (can\'t undo)';
-    skipArm=setTimeout(syncSkip,6000); return; }
-  clearTimeout(skipArm); skipArm=null; b.disabled=true; $('skipmsg').textContent='skipping…';
-  try{ const r=await (await fetch('api/skip',{method:'POST',headers:{'Content-Type':'application/json'},
-         body:JSON.stringify({ids:[...skipSel]})})).json();
-    $('skipmsg').textContent=r.ok?'✓ skipped':'✗ '+(r.error||'failed');
-    if(r.ok) skipSel.clear();
-  }catch(e){ $('skipmsg').textContent='✗ skip failed: '+e; }
-  partSig=''; syncSkip(); tick();
-});
-let lightOn=false;
-async function send(cmd,btn){
-  $('ctlmsg').textContent='…'; btn.disabled=true;
-  try{ const r=await (await fetch('api/control/'+cmd,{method:'POST'})).json();
-    $('ctlmsg').textContent=(r.ok?'✓ ':'✗ ')+cmd+' — '+JSON.stringify(r.reply);
-  }catch(e){ $('ctlmsg').textContent='✗ '+cmd+' failed: '+e; }
-  finally{ btn.disabled=false; }   // tick() re-applies the real enabled state on the next poll
-  setTimeout(tick,600);
-}
-['pause','resume','stop'].forEach(c=>$(c).addEventListener('click',e=>send(c,e.target)));
-$('light').addEventListener('click',e=>send(lightOn?'light_off':'light_on',e.target));
-
-// speed: Silent/Normal/Sport/Ludicrous -> print_speed level
-document.querySelectorAll('#speed button').forEach(b=>b.addEventListener('click',async()=>{
-  const lvl=b.dataset.lvl; $('ctlmsg').textContent='setting speed…';
-  document.querySelectorAll('#speed button').forEach(x=>x.disabled=true);
-  try{ const r=await (await fetch('api/speed/'+lvl,{method:'POST'})).json();
-    $('ctlmsg').textContent=(r.ok?'✓ speed ':'✗ speed ')+(r.speed||lvl);
-  }catch(e){ $('ctlmsg').textContent='✗ speed failed: '+e; }
-  finally{ document.querySelectorAll('#speed button').forEach(x=>x.disabled=false); setTimeout(tick,600); }
-}));
-
-// camera: an <img> on the MJPEG endpoint; toggle to spare CPU, show a hint if it won't load.
-let camOn=true, camSrc='bambu';
-try{camSrc=localStorage.getItem('camsrc')||'bambu';}catch(e){}
-const camNames={bambu:'Printer camera',webcam:'Webcam'};
-function camUrl(src){return 'cam.mjpeg?src='+src+'&t='+Date.now();}
-function setSrc(src,note){camSrc=src; try{localStorage.setItem('camsrc',src);}catch(e){}
-  document.querySelectorAll('#camsrc button').forEach(b=>b.classList.toggle('on',b.dataset.src===src));
-  $('camlabel').textContent=note||camNames[src];}
-// Streams end after 10 minutes (the station enforces it too) and pause while the tab is hidden.
-const CAM_LIMIT=600000; let camTimer=null, camHidden=false;
-function camPaused(off,again,why,retryIn){off.style.display='flex';off.textContent=(why||'Camera paused after 10 minutes.')+' ';
-  const b=document.createElement('button');
-  b.addEventListener('click',e=>{e.stopPropagation();again();});off.appendChild(b);camCooldown(b,retryIn||0);}
-// The station allows one camera connect a minute, whoever asks; the button waits it out.
-function camCooldown(b,left){const tick=()=>{b.disabled=left>0;b.textContent=left>0?`Reconnect in ${left} s`:'Reconnect camera';if(left--<=0)clearInterval(t);};const t=setInterval(tick,1000);tick();}
-function camPause(){camStop();$('camtoggle').textContent='Start';camPaused($('camoff'),camStart);}
-function camStart(){camOn=true;camHidden=false;clearTimeout(camTimer);camTimer=setTimeout(camPause,CAM_LIMIT);
-  $('camoff').style.display='none';$('cam').style.display='block';
-  setSrc(camSrc,$('camlabel').dataset.note); $('camlabel').dataset.note='';
-  $('cam').src=camUrl(camSrc);$('camtoggle').textContent='Stop';}
-document.querySelectorAll('#camsrc button').forEach(b=>b.addEventListener('click',()=>{camSrc=b.dataset.src;camStart();}));
-function camStop(){camOn=false;clearTimeout(camTimer);$('cam').src='';$('cam').style.display='none';
-  $('camoff').style.display='flex';$('camoff').textContent='Camera stopped.';$('camtoggle').textContent='Start';}
-$('cam').addEventListener('error',()=>{if(!camOn||!$('cam').getAttribute('src'))return;
-  if(camSrc==='bambu'){$('camlabel').dataset.note='Webcam (printer camera unavailable)';camSrc='webcam';camStart();return;}
-  $('cam').style.display='none';$('camoff').style.display='flex';
-  $('camoff').textContent='Webcam unavailable or busy (another viewer).';});
-$('cam').addEventListener('load',()=>{if(camOn){$('camoff').style.display='none';$('cam').style.display='block';}});
-$('camtoggle').addEventListener('click',()=>camOn?camStop():camStart());
-// A stopped camera gets a manual reconnect; one still starting gets a note (the printer camera can take a minute).
-const NOT_RESPONDING='Camera not responding.', STARTING='Starting camera (can take a minute)…';
-function camWait(off,h){if(h.state!=='live'&&h.frame_age_seconds===null){off.style.display='flex';off.textContent=STARTING;}}
-setInterval(async()=>{if(document.hidden||!camOn)return;
-  try{const h=await (await fetch('api/camera-health')).json();
-    if(camOn&&h[camSrc].state==='stopped'){camStop();$('camtoggle').textContent='Start';camPaused($('camoff'),camStart,NOT_RESPONDING,h[camSrc].retry_in);}
-    else if(camOn)camWait($('camoff'),h[camSrc]);
-  }catch(e){}},5000);
-document.addEventListener('visibilitychange',()=>{
-  if(document.hidden&&camOn){camStop();camHidden=true;}
-  else if(!document.hidden&&camHidden)camStart();});
-
-// tabs: Monitor / Settings, sharing the status bar above.
-function showTab(name){
-  document.querySelectorAll('.tab-btn').forEach(b=>b.classList.toggle('on',b.dataset.tab===name));
-  document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('hidden',p.id!=='panel-'+name));
-  if(name==='settings'){camStop();loadSettings();loadSetup();}
-  else if(name==='plates'){camStop();loadPlates();}
-  else if(name==='filament'){camStop();loadFilament();}
-  else{stopPreview();camStart();}
-}
-document.querySelectorAll('.tab-btn').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));
-// plates tab: one wear map per plate side
-async function loadPlates(){
-  const box=$('platemaps');
-  try{
-    const r=await fetch('/api/platemap');
-    if(!r.ok) throw Error('Could not load the plate map.');
-    const d=await r.json(), t=Date.now();
-    box.innerHTML=d.sides.map(s=>`<figure><img src="/api/platemap/${s.side}.png?t=${t}" alt="side ${s.side} wear"><figcaption>Side ${s.side}${d.no_print[s.side]?' · do not print ('+d.no_print[s.side]+')':''}<br><span class="muted">${s.jobs} prints · ${s.used_pct}% of the plate used</span></figcaption></figure>`).join('');
-  }catch(e){box.textContent=e.message;}
-}
-// filament tab: inventory of every spool
-async function filPost(url,body){
-  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  const d=await r.json().catch(()=>({}));
-  $('filmsg').textContent=d.ok?(d.message||'Saved.'):(d.error||'Failed.');
-  loadFilament();
-}
-async function loadFilament(){
-  try{
-    const r=await fetch('/api/filament'); if(!r.ok) throw Error('Not available here.');
-    const d=await r.json();
-    $('filsum').textContent=d.summary;
-    const byId=Object.fromEntries(d.spools.map(s=>[s.id,s]));
-    $('filslots').innerHTML=Object.entries(d.slots).filter(([k,v])=>v.loaded).sort((a,b)=>a[0]-b[0]).map(([k,v])=>{
-      const s=byId[v.spool];
-      if(s) return `<div>Slot ${+k+1}: ${esc(s.name)} <span class="muted">· ${Math.round(s.left_g)} g${v.tag?' · tagged':''}</span></div>`;
-      const opts=d.spools.filter(x=>x.slot===null&&(!v.type||x.material===v.type)).map(x=>`<option value="${x.id}">${esc(x.name)} (${Math.round(x.left_g)} g)</option>`).join('');
-      return `<div>Slot ${+k+1}: unknown ${esc(v.type||'')}${v.tag?' (new tag)':''} <select data-slot="${k}" style="width:auto">${opts||'<option value="">add the spool below first</option>'}</select> <button data-assign="${k}">This one</button></div>`;
-    }).join('');
-    $('filspools').innerHTML=d.spools.map(s=>`<tr><td>${esc(s.name)}</td><td>${Math.round(s.left_g)} g</td><td>${s.slot===null?'shelf':'slot '+(s.slot+1)}</td>
-      <td><input type="text" data-left="${s.id}" placeholder="grams"> <button data-set="${s.id}">Set</button> <button data-gone="${s.id}">Used up</button></td></tr>`).join('')||'<tr><td colspan="4" class="muted">No spools yet.</td></tr>';
-  }catch(e){$('filsum').textContent=e.message;}
-}
-$('panel-filament').addEventListener('click',e=>{
-  const b=e.target.closest('button'); if(!b) return;
-  if(b.dataset.assign!==undefined){const v=document.querySelector(`select[data-slot="${b.dataset.assign}"]`).value; if(v) filPost('/api/filament/assign',{slot:+b.dataset.assign,spool:+v});}
-  else if(b.dataset.set){const v=document.querySelector(`input[data-left="${b.dataset.set}"]`).value; if(v) filPost('/api/filament/spools/'+b.dataset.set,{left_g:+v});}
-  else if(b.dataset.gone){filPost('/api/filament/spools/'+b.dataset.gone,{gone:true});}
-});
-$('filadd').addEventListener('submit',e=>{
-  e.preventDefault(); const f=new FormData(e.target);
-  filPost('/api/filament/spools',{brand:f.get('brand'),material:f.get('material'),color:f.get('color'),grams:+f.get('grams'),count:+f.get('count')});
-});
-// settings tab
-function setupProminence(configured){
-  document.body.classList.toggle('needs-setup',!configured);
-  document.querySelector('[data-tab="settings"]').textContent=configured?'Settings':'Set up printer';
-}
-async function loadSetup(){
-  try{
-    const r=await fetch('/api/setup');
-    if(!r.ok) throw Error('Could not load setup settings.');
-    const data=await r.json();
-    setupProminence(data.configured);
-    for(const form of document.querySelectorAll('[data-setup]')){
-      for(const input of form.querySelectorAll('input')){
-        if(input.type==='checkbox') input.checked=!!data[input.name];
-        else if(input.type!=='password') input.value=data[input.name]??'';
-      }
-    }
-  }catch(e){$('setmsg').textContent=e.message;}
-}
-async function setupAction(form,url,body){
-  const output=form.querySelector('output');
-  const buttons=form.querySelectorAll('button');
-  buttons.forEach(button=>button.disabled=true);
-  output.textContent='Working…';
-  try{
-    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    const data=await r.json();
-    if(!data.ok) throw Error(data.error||'Request failed.');
-    if('configured' in data) setupProminence(data.configured);
-    output.textContent=data.message||'Saved.';
-    return true;
-  }catch(e){output.textContent=e.message;return false;}
-  finally{buttons.forEach(button=>button.disabled=false);}
-}
-document.querySelectorAll('[data-setup]').forEach(form=>form.addEventListener('submit',async event=>{
-  event.preventDefault();
-  const data={};
-  for(const input of form.querySelectorAll('input')){
-    data[input.name]=input.type==='checkbox'?input.checked:input.value;
-  }
-  if(await setupAction(form,'/api/setup/'+form.dataset.setup,data)){
-    form.querySelectorAll('input[type="password"]').forEach(input=>input.value='');
-  }
-}));
-document.querySelectorAll('[data-test]').forEach(button=>button.addEventListener('click',()=>{
-  setupAction(button.form,'/api/setup-test/'+button.dataset.test,{});
-}));
-let previewTimer;
-function stopPreview(){
-  clearTimeout(previewTimer);
-  $('setup-camera').removeAttribute('src');
-  $('setup-camera').hidden=true;
-}
-$('setup-camera').addEventListener('error',()=>{
-  if(!$('setup-camera').hasAttribute('src')) return;
-  stopPreview();
-  $('preview-camera').form.querySelector('output').textContent='Camera unavailable. Check the saved MJPEG URL.';
-});
-$('preview-camera').addEventListener('click',()=>{
-  stopPreview();
-  $('setup-camera').hidden=false;
-  $('setup-camera').src=camUrl('webcam');
-  previewTimer=setTimeout(stopPreview,60000);
-});
-async function loadSettings(){
-  const r=await fetch('/api/settings'); if(!r.ok){$('setmsg').textContent='Not available here.';return;}
-  showSettings(await r.json());
-}
-function showSettings(d){
-  const box=$('setfields'); box.innerHTML='';
-  for(const f of d.fields){
-    const row=document.createElement('div'); row.className='setrow';
-    const lab=document.createElement('label'); lab.textContent=f.label;
-    const h=document.createElement('span'); h.className='muted'; h.textContent=f.help; lab.appendChild(h);
-    const inp=document.createElement('input');
-    if(f.type==='bool'){inp.type='checkbox'; inp.checked=!!f.value;}
-    else{inp.type='number'; inp.min=f.min; inp.max=f.max; inp.value=f.value;}
-    inp.addEventListener('change',()=>saveSetting(f.key, f.type==='bool'?inp.checked:inp.value));
-    row.append(lab,inp); box.appendChild(row);
-  }
-}
-async function saveSetting(key,value){
-  $('setmsg').textContent='Saving…';
-  const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({[key]:value})});
-  const d=await r.json();
-  if(d.ok){showSettings(d); $('setmsg').textContent='Saved.';} else {$('setmsg').textContent=d.error; loadSettings();}
-}
-
-function swatch(a){return a.clear?'<span class="sw clear" title="clear"></span>':'<span class="sw" style="background:'+(a.color||'#444')+'"></span>';}
-function slotName(a){return (a.name||'empty')+(a.clear&&!/translucent|clear|transparent/i.test(a.name||'')?' (clear)':'');}
-// click a camera to fill the window; Esc or click again to return
-let zoomed=null, zoomHome=null;
-function zoomOpen(img){zoomClose(); zoomHome=img.parentNode; zoomed=img;
-  $('zoom').insertBefore(img,$('zoom').firstChild); $('zoom').classList.add('on');}
-function zoomClose(){if(!zoomed)return; zoomHome.insertBefore(zoomed,zoomHome.firstChild);
-  zoomed=null; $('zoom').classList.remove('on');}
-document.querySelectorAll('.zoomable').forEach(i=>i.addEventListener('click',()=>zoomed===i?zoomClose():zoomOpen(i)));
-$('zclose').addEventListener('click',zoomClose);
-document.addEventListener('keydown',e=>{if(e.key==='Escape')zoomClose();});
-$('zswitch').addEventListener('click',()=>{
-  camSrc=camSrc==='bambu'?'webcam':'bambu'; camStart();});
-
-camStart();
-tick(); setInterval(tick,2000);
-</script>
-</body></html>"""
 
 
 if __name__ == "__main__":
@@ -1334,8 +800,9 @@ if __name__ == "__main__":
     from werkzeug.serving import make_server
     if siteconf.get("mobile_enabled"):
         from mobile.app import create_app
-        mobile_app = create_app(_mobile_status, _cameras, devices=_mobile_devices, push=_mobile_push,
-                                origin=siteconf.get("mobile_origin"), on_view=lambda: _link.demand(time.time()))
+        mobile_app = create_app(_cameras, devices=_mobile_devices, push=_mobile_push,
+                                origin=siteconf.get("mobile_origin"), on_view=lambda: _link.demand(time.time()),
+                                read=dict(view=_away_status, filament=_away_filament, plates=_plates, plate_png=_plate_png))
         mobile_server = make_server("127.0.0.1", 8080, mobile_app, threaded=True)
         threading.Thread(target=mobile_server.serve_forever, daemon=True).start()
     app.run(host="0.0.0.0", port=PORT, threaded=True)
