@@ -762,19 +762,23 @@ def index():
 
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Print station</title>
+<title>Yori</title>
 <style>
-:root{--bg:#14171c;--card:#1d222b;--line:#2b323d;--fg:#e8edf3;--mut:#9aa6b4;--accent:#4a9eff;
-      --run:#3ecf6b;--warn:#ffb020;--err:#ff5d5d}
-*{box-sizing:border-box}body{margin:0;font:15px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
-header{padding:12px 20px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:16px}
-h1{font-size:17px;margin:0;font-weight:600}
+:root{--bg:#03070b;--card:#07111a;--line:#14303f;--fg:#e6f6fd;--mut:#8fb0c0;--accent:#19c8ff;
+      --hi:#c4f3ff;--well:#030a10;--btn:#0e2533;--run:#3ecf6b;--warn:#ffb020;--err:#ff5d5d}
+*{box-sizing:border-box}body{margin:0;font:15px/1.4 system-ui,sans-serif;min-height:100vh;color:var(--fg);
+  background:linear-gradient(#19c8ff0b 1px,transparent 1px) 0 0/40px 40px,linear-gradient(90deg,#19c8ff0b 1px,transparent 1px) 0 0/40px 40px,var(--bg)}
+header{position:relative;padding:12px 20px;border-bottom:1px solid var(--accent);background:#050c12;box-shadow:0 0 12px #19c8ff55;display:flex;align-items:center;gap:16px}
+header:after{content:"";position:absolute;left:20px;bottom:-2px;width:80px;height:3px;background:var(--hi);box-shadow:0 0 8px var(--accent)}
+header:before{content:"";position:absolute;left:100px;bottom:-5px;width:7px;height:7px;border-radius:50%;background:var(--bg);border:2px solid var(--hi);z-index:1}
+h1{font-size:16px;margin:0;font-weight:600;text-transform:uppercase;letter-spacing:.24em;color:var(--hi);text-shadow:0 0 10px var(--accent)}
+.tab-btn,.state,.stat .k,.lab,.setup-grid h2{text-transform:uppercase;letter-spacing:.13em}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--mut)}
 .dot.on{background:var(--run)}.dot.off{background:var(--err)}
 nav.tabs{display:flex;gap:6px}
-.tab-btn{padding:7px 14px;font-size:14px;background:transparent;border:1px solid transparent;color:var(--mut)}
-.tab-btn:hover{color:var(--fg);border-color:var(--line)}
-.tab-btn.on{color:var(--fg);background:#2a3140;border-color:var(--line)}
+.tab-btn{padding:7px 14px;font-size:12px;background:transparent;border:1px solid transparent;color:var(--mut)}
+.tab-btn:hover{color:var(--fg);background:var(--btn)}
+.tab-btn.on,.seg button.on{background:var(--accent);color:#02131c;font-weight:650;box-shadow:0 0 10px #19c8ff66}
 #linktxt{margin-left:auto}
 .statusbar{max-width:1200px;margin:16px auto 0;padding:0 16px}
 main{max-width:1200px;margin:0 auto;padding:16px}
@@ -782,13 +786,15 @@ main{max-width:1200px;margin:0 auto;padding:16px}
 .setgrid{display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;margin-bottom:16px}
 .setrow{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}
 .setrow:last-child{border-bottom:0}.setrow label{flex:1}.setrow .muted{display:block;font-size:13px}
-.setrow input[type=number]{width:80px;font:inherit;color:var(--fg);background:#2a3140;border:1px solid var(--line);border-radius:8px;padding:5px 8px}
+.setrow input[type=number]{width:80px;font:inherit;color:var(--fg);background:var(--well);border:1px solid var(--line);border-radius:2px;padding:5px 8px}
 .setrow input[type=checkbox]{width:20px;height:20px}
 .setbtns{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 .monitor{display:grid;gap:14px;align-items:start;grid-template-columns:minmax(0,1.7fr) minmax(300px,1fr)}
 .monitor .right{display:flex;flex-direction:column;gap:14px}
 @media(max-width:820px){.monitor{grid-template-columns:1fr}}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+/* Panel frame: cut corners, glow, light traces (SVG; its colors are --card, --accent and --hi). */
+.card{border:1px solid transparent;padding:18px;
+  border-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22120%22%20height%3D%22120%22%3E%3Cdefs%3E%3Cfilter%20id%3D%22g%22%20x%3D%22-20%25%22%20y%3D%22-20%25%22%20width%3D%22140%25%22%20height%3D%22140%25%22%3E%3CfeGaussianBlur%20stdDeviation%3D%222.6%22/%3E%3C/filter%3E%3C/defs%3E%0A%3Cpath%20id%3D%22p%22%20d%3D%22M26%208H112V94L94%20112H8V26Z%22%20fill%3D%22none%22%20stroke%3D%22%2319c8ff%22%20stroke-width%3D%223%22%20opacity%3D%22.75%22%20filter%3D%22url%28%23g%29%22/%3E%0A%3Cpath%20d%3D%22M26%208H112V94L94%20112H8V26Z%22%20fill%3D%22%2307111a%22%20stroke%3D%22%2319c8ff%22%20stroke-width%3D%221.2%22/%3E%0A%3Cpath%20d%3D%22M8%2038V26L26%208H38M112%2082V94L94%20112H82%22%20fill%3D%22none%22%20stroke%3D%22%23c4f3ff%22%20stroke-width%3D%222.4%22/%3E%0A%3Cpath%20d%3D%22M86%208H98%22%20stroke%3D%22%23c4f3ff%22%20stroke-width%3D%222.4%22/%3E%3Ccircle%20cx%3D%22103%22%20cy%3D%228%22%20r%3D%223%22%20fill%3D%22%2307111a%22%20stroke%3D%22%23c4f3ff%22%20stroke-width%3D%221.6%22/%3E%3C/svg%3E") 40 fill/40px/8px stretch}
 .platemaps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
 .platemaps figure{margin:0}.platemaps img{width:100%;image-rendering:pixelated;border-radius:6px;display:block}
 .platemaps figcaption{margin-top:6px}
@@ -797,44 +803,42 @@ main{max-width:1200px;margin:0 auto;padding:16px}
 .state{font-size:22px;font-weight:650}.state.RUNNING{color:var(--run)}.state.FAILED{color:var(--err)}
 .state.PAUSE{color:var(--warn)}
 .file{color:var(--mut)}
-.bar{height:10px;background:#11151b;border-radius:6px;overflow:hidden;margin:14px 0 6px}
-.bar>i{display:block;height:100%;background:var(--accent);width:0;transition:width .4s}
+.bar{height:6px;background:#0c2230;margin:14px 0 6px}
+.bar>i{display:block;height:100%;background:linear-gradient(90deg,#0b5f80,var(--accent) 70%,var(--hi));box-shadow:0 0 10px var(--accent);width:0;transition:width .4s}
 .sub{display:flex;gap:20px;color:var(--mut);font-size:13px;flex-wrap:wrap}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}
-.stat{background:#11151b;border-radius:9px;padding:10px 12px}
-.stat .k{color:var(--mut);font-size:12px}.stat .v{font-size:17px;font-weight:600;margin-top:2px}
+.stat{background:var(--well);border-radius:2px;padding:10px 12px}
+.stat .k{color:var(--mut);font-size:12px}.stat .v{font-size:17px;font-weight:600;margin-top:2px;color:var(--hi);font-variant-numeric:tabular-nums}
 .slots{display:grid;gap:8px}
 .slot{display:flex;align-items:center;gap:10px;font-size:13px}
-.sw{width:16px;height:16px;border-radius:4px;border:1px solid #0006;flex:0 0 auto}
+.sw{width:16px;height:16px;border-radius:2px;border:1px solid #8fb0c099;flex:0 0 auto}
 .sw.clear{background:repeating-conic-gradient(#ddd 0 25%,#888 0 50%) 0 0/8px 8px}
 .btns{display:flex;gap:10px;flex-wrap:wrap}
-button{font:inherit;color:var(--fg);background:#2a3140;border:1px solid var(--line);border-radius:9px;
+button{font:inherit;color:var(--fg);background:var(--btn);border:1px solid transparent;border-radius:2px;
        padding:10px 16px;cursor:pointer}
-button:hover{border-color:var(--accent)}button:active{transform:translateY(1px)}
-button.stop{background:#3a2024;border-color:#5a2a30}button.stop:hover{border-color:var(--err)}
+button:hover{background:#16405a}button:active{transform:translateY(1px)}
+button:focus-visible{outline:2px solid var(--hi);outline-offset:2px}
+button.stop{background:#3a151b;border-color:#8a2f3a}button.stop:hover{border-color:var(--err)}
 button.lit{background:#3a3620;border-color:var(--warn);color:#ffd98a}
 .seg{display:flex;gap:0;flex-wrap:wrap}
 .seg button{border-radius:0;border-left-width:0;padding:8px 12px;font-size:13px;flex:1}
-.seg button:first-child{border-radius:8px 0 0 8px;border-left-width:1px}
-.seg button:last-child{border-radius:0 8px 8px 0}
-.seg button.on{background:#8c96a3;border-color:#8c96a3;color:#14171c}
 button:disabled{opacity:.4;cursor:default}
-#partmap{width:100%;max-width:260px;display:block;margin:0 auto 10px;background:#11151b;border:1px solid var(--line);border-radius:8px}
-#partmap rect{fill:#2a3140;stroke:var(--mut);stroke-width:1;cursor:pointer}
+#partmap{width:100%;max-width:260px;display:block;margin:0 auto 10px;background:var(--well);border:1px solid var(--line);border-radius:2px}
+#partmap rect{fill:var(--btn);stroke:var(--mut);stroke-width:1;cursor:pointer}
 #partmap rect.sel{fill:#5a2a30;stroke:var(--err)}#partmap rect.gone{fill:none;stroke-dasharray:4 3;cursor:default}
 #partmap text{fill:var(--fg);font-size:14px;text-anchor:middle;dominant-baseline:middle;pointer-events:none}
 .part{display:flex;align-items:center;gap:8px;padding:4px 0}.part.gone{color:var(--mut);text-decoration:line-through}
-.muted{color:var(--mut);font-size:13px}
+.muted{color:var(--mut);font-size:13px}.muted.lab{font-size:12px}
 .err{color:var(--err);font-size:13px}
 .camhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
 .cambtns{display:flex;gap:8px}
 .camhead button{padding:7px 14px;font-size:14px}
-.camwrap{position:relative;background:#000;border-radius:9px;overflow:hidden;aspect-ratio:16/9}
+.camwrap{position:relative;background:#000;border-radius:2px;overflow:hidden;aspect-ratio:16/9}
 .camwrap img{width:100%;display:block}
 .camoff{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;
          padding:20px;color:var(--mut);font-size:13px}
-select,input[type=text]{width:100%;font:inherit;color:var(--fg);background:#11151b;border:1px solid var(--line);
-       border-radius:8px;padding:9px 10px}
+select,input[type=text]{width:100%;font:inherit;color:var(--fg);background:var(--well);border:1px solid var(--line);
+       border-radius:2px;padding:9px 10px}
 select option{background:#c9d0d8;color:#11151b}select option:checked{background:#11151b;color:var(--fg)}
 .warn{color:var(--warn);font-size:13px}.ok{color:var(--run);font-size:13px}
 .camhead .seg button{padding:7px 12px;flex:none}
@@ -852,15 +856,16 @@ table.fil td,table.fil th{padding:5px 6px;border-bottom:1px solid var(--line)}ta
 .setup-grid form{display:grid;gap:9px}
 .setup-grid label{display:grid;gap:4px}
 .setup-grid label:has(input[type="checkbox"]){display:flex;align-items:center;gap:8px}
-.setup-grid input:not([type="checkbox"]){box-sizing:border-box;width:100%;padding:8px;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--fg)}
+.setup-grid input:not([type="checkbox"]){box-sizing:border-box;width:100%;padding:8px;border:1px solid var(--line);border-radius:2px;background:var(--well);color:var(--fg)}
 .setup-grid details{margin:5px 0}
 .setup-grid summary{cursor:pointer;color:var(--accent)}
 .setup-grid output{display:block;min-height:1.4em}
 .setup-grid img{width:100%;margin-top:8px}
 @media(max-width:750px){.setup-grid,.setgrid{grid-template-columns:1fr}}
+@media(max-width:600px){header{flex-wrap:wrap;gap:10px}nav.tabs{flex-wrap:wrap}}
 </style></head><body>
 <header>
-  <span class="dot" id="link"></span><h1>Print station</h1>
+  <span class="dot" id="link"></span><h1>Yori</h1>
   <nav class="tabs">
     <button class="tab-btn on" data-tab="monitor">Monitor</button>
     <button class="tab-btn" data-tab="plates">Plates</button>
@@ -884,7 +889,7 @@ table.fil td,table.fil th{padding:5px 6px;border-bottom:1px solid var(--line)}ta
     <div class="monitor">
       <div class="card cam">
         <div class="camhead">
-          <span class="muted" id="camlabel">Camera</span>
+          <span class="muted lab" id="camlabel">Camera</span>
           <span class="cambtns"><span class="seg" id="camsrc"><button data-src="bambu">Printer</button><button data-src="webcam">Webcam</button></span>
             <span id="lightslot"><button id="light">Light</button></span><button id="camtoggle">Stop</button></span>
         </div>
@@ -905,7 +910,7 @@ table.fil td,table.fil th{padding:5px 6px;border-bottom:1px solid var(--line)}ta
             <button id="resume">Resume</button>
             <button id="stop" class="stop">Stop print</button>
           </div>
-          <div><div class="muted" style="margin:14px 0 6px">Speed</div>
+          <div><div class="muted lab" style="margin:14px 0 6px">Speed</div>
           <div class="seg" id="speed">
             <button data-lvl="1">Silent</button>
             <button data-lvl="2">Normal</button>
@@ -915,14 +920,14 @@ table.fil td,table.fil th{padding:5px 6px;border-bottom:1px solid var(--line)}ta
           <div class="muted" id="ctlmsg" style="margin-top:10px"></div>
         </div>
         <div class="card" id="partscard" style="display:none">
-          <div class="muted" style="margin-bottom:10px">Parts on this plate · pick the ones to skip</div>
+          <div class="muted lab" style="margin-bottom:10px">Parts on this plate · pick the ones to skip</div>
           <svg id="partmap" viewBox="0 0 256 256" aria-label="plate map"></svg>
           <div id="parts"></div>
           <div class="btns" style="margin-top:10px"><button id="skipbtn" class="stop" disabled>Skip selected</button></div>
           <div class="muted" id="skipmsg" style="margin-top:8px"></div>
         </div>
         <div class="card">
-          <div class="muted" style="margin-bottom:10px">AMS filament</div>
+          <div class="muted lab" style="margin-bottom:10px">AMS filament</div>
           <div class="slots" id="slots"></div>
         </div>
       </div>
